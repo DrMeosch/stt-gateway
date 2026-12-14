@@ -1,0 +1,165 @@
+"""The OpenAI-compatible HTTP API."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import os
+import shutil
+import tempfile
+import time
+from collections.abc import AsyncIterator
+
+from starlette.applications import Starlette
+from starlette.datastructures import UploadFile
+from starlette.exceptions import HTTPException
+from starlette.requests import Request
+from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.routing import Route
+
+from . import audio
+from .audio import RATE
+from .config import Settings
+from .server import ParakeetServer
+from .transcribe import Transcriber, TranscriptionFailed, Vad
+
+log = logging.getLogger("stt_gateway.app")
+
+FORMATS = ("json", "text", "verbose_json")
+
+
+def error(status: int, message: str, kind: str, code: str, headers: dict[str, str] | None = None) -> JSONResponse:
+    """An error in OpenAI's shape."""
+    body = {"error": {"message": message, "type": kind, "code": code}}
+    return JSONResponse(body, status_code=status, headers=headers)
+
+
+def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
+    """The gateway. `vad` finds the speech segments of 16 kHz samples; Silero VAD unless given."""
+    if vad is None:
+        from .vad import SileroVad
+
+        vad = SileroVad(settings.vad_model_path)
+    server = ParakeetServer(settings)
+    transcriber = Transcriber(settings, server, vad)
+    lock = asyncio.Lock()
+
+    async def health(_: Request) -> Response:
+        return JSONResponse({"status": "ok"})
+
+    async def models(_: Request) -> Response:
+        return JSONResponse(
+            {
+                "object": "list",
+                "data": [
+                    {
+                        "id": "parakeet-tdt-0.6b-v2",
+                        "object": "model",
+                        "created": int(time.time()),
+                        "owned_by": "stt-gateway",
+                    }
+                ],
+            }
+        )
+
+    async def transcriptions(request: Request) -> Response:
+        # One request at a time; nothing waits, so the caller can retry or go elsewhere at once.
+        if lock.locked():
+            return error(
+                429,
+                "busy transcribing another request; retry later",
+                "rate_limit_error",
+                "busy",
+                headers={"Retry-After": str(settings.retry_after)},
+            )
+        async with lock:
+            await server.busy()
+            try:
+                return await transcribe(request)
+            finally:
+                await server.idle()
+
+    async def transcribe(request: Request) -> Response:
+        try:
+            form = await request.form(max_files=1)
+        except HTTPException as e:  # a malformed form
+            return error(400, f"malformed form upload: {e.detail}", "invalid_request_error", "invalid_form")
+        try:
+            upload = form.get("file")
+            if not isinstance(upload, UploadFile):
+                return error(400, "missing required field 'file'", "invalid_request_error", "missing_file")
+            response_format = str(form.get("response_format") or "json")
+            if response_format not in FORMATS:
+                return error(
+                    400,
+                    f"unsupported response_format {response_format!r}; use one of {', '.join(FORMATS)}",
+                    "invalid_request_error",
+                    "unsupported_response_format",
+                )
+            granularities = form.getlist("timestamp_granularities[]")
+            with tempfile.TemporaryDirectory(prefix="stt-gateway-") as tmp:
+                path = os.path.join(tmp, "upload")
+                with open(path, "wb") as out:
+                    await asyncio.to_thread(shutil.copyfileobj, upload.file, out, 1 << 20)
+                try:
+                    samples = await asyncio.to_thread(audio.decode, path, settings.ffmpeg, settings.max_audio)
+                except audio.DecodeError as e:
+                    return error(400, f"could not decode the audio: {e}", "invalid_request_error", "invalid_audio")
+        finally:
+            await form.close()
+        if len(samples) == 0:
+            return error(400, "the upload contains no audio", "invalid_request_error", "invalid_audio")
+        if len(samples) > settings.max_audio * RATE:
+            return error(
+                400,
+                f"the audio is longer than the {settings.max_audio / 60:g} minutes accepted",
+                "invalid_request_error",
+                "audio_too_long",
+            )
+        try:
+            result = await transcriber(samples)
+        except TranscriptionFailed as e:
+            log.error("%s", e)
+            return error(502, str(e), "server_error", "transcription_failed")
+
+        if response_format == "text":
+            return PlainTextResponse(result.text)
+        if response_format == "json":
+            return JSONResponse({"text": result.text})
+        body: dict[str, object] = {
+            "task": "transcribe",
+            "language": "english",
+            "duration": result.duration,
+            "text": result.text,
+            "segments": [
+                {"id": i, "start": s.start, "end": s.end, "text": s.text} for i, s in enumerate(result.segments)
+            ],
+        }
+        if "word" in granularities:
+            body["words"] = [{"word": w.text, "start": w.start, "end": w.end} for w in result.words]
+        return JSONResponse(body)
+
+    async def internal_error(_: Request, exc: Exception) -> Response:
+        # Starlette raises the exception again after this answer, so the server logs it.
+        return error(500, f"internal error: {type(exc).__name__}: {exc}", "server_error", "internal_error")
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await server.close()
+
+    app = Starlette(
+        routes=[
+            Route("/health", health, methods=["GET"]),
+            Route("/v1/models", models, methods=["GET"]),
+            Route("/v1/audio/transcriptions", transcriptions, methods=["POST"]),
+        ],
+        exception_handlers={Exception: internal_error},
+        lifespan=lifespan,
+    )
+    app.state.server = server
+    app.state.transcriber = transcriber
+    return app

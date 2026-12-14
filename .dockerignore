@@ -1,0 +1,11 @@
+*
+!Dockerfile
+!docker/
+!LICENSE
+!THIRD-PARTY.md
+!pyproject.toml
+!requirements.txt
+!requirements-test.txt
+!stt_gateway/
+!tests/
+**/__pycache__

@@ -1,0 +1,7 @@
+# Runtime dependencies; requirements.txt pins them: uv pip compile --universal --python-version 3.12 --generate-hashes requirements.in -o requirements.txt
+httpx
+numpy
+onnxruntime
+python-multipart
+starlette
+uvicorn
