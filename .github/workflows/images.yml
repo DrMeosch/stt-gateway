@@ -1,11 +1,17 @@
 # The images on GitHub Actions, on GitHub-hosted standard runners (see "Images" in README.md):
-#   cpu   linux/arm64 on ubuntu-24.04-arm: the tests in the image (target test), the image, and a smoke test that
-#         transcribes generated audio through the real parakeet-server and model
-#   cuda  linux/amd64 on ubuntu-24.04: the image, and a smoke test that starts it and checks that parakeet-server and
-#         ffmpeg find their libraries (no GPU here, so it cannot transcribe)
+#   cpu   linux/arm64 on ubuntu-24.04-arm
+#   cuda  linux/amd64 on ubuntu-24.04
+# Each build runs the tests in the image (target test), builds the image, and runs a smoke test that transcribes
+# generated audio, and real public-domain speech in each language, with every model through the real engine
+# (.github/scripts/smoke_image.sh); there is no GPU here, so the CUDA image is checked on the CPU it falls back to.
 # A pull request into main builds and tests both. A push to main, or a manual run on main, also publishes them to
-# ghcr.io/drmeosch/stt-gateway under the tags <variant> and <variant>-<short sha>. Only the job "publish" can write
+# ghcr.io/drmeosch/stt-gateway under the tags <variant> and <variant>-<short sha>, and both together as one multi-arch
+# image under the tags latest and <short sha> (linux/amd64: cuda, linux/arm64: cpu). Only the job "publish" can write
 # packages; it pushes the images the build jobs tested, which hand them over as OCI archives.
+# Then the job "bump" opens a pull request in the deployment repository that pins the two images by their digests, with
+# auto-merge on. After a failed run, "Re-run failed jobs" repeats the step. The GitHub App that may write there has its
+# secrets in the environment "infra-bump", which only main can use. These logs are public and that repository is not:
+# print nothing from it.
 # The jobs run only in DrMeosch/stt-gateway while it is public: forks and private copies skip them.
 
 name: images
@@ -39,11 +45,9 @@ jobs:
           - variant: cpu
             runner: ubuntu-24.04-arm
             platform: linux/arm64
-            smoke: transcribe
           - variant: cuda
             runner: ubuntu-24.04
             platform: linux/amd64
-            smoke: link
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     env:
@@ -61,11 +65,13 @@ jobs:
           persist-credentials: false
       - name: Create the builder
         run: docker buildx create --name stt-gateway --driver docker-container
-      - name: Run the tests in the image
+      - name: Test the deployment update
         if: matrix.variant == 'cpu'
+        run: .github/scripts/update-pin-test.sh
+      - name: Run the tests in the image
         run: |
-          docker buildx build --builder stt-gateway --platform "$PLATFORM" --build-arg VARIANT=cpu --target test \
-            --output type=cacheonly .
+          docker buildx build --builder stt-gateway --platform "$PLATFORM" --build-arg VARIANT="$VARIANT" \
+            --target test --output type=cacheonly .
       # When the image is to be published, the same build also writes it as an OCI archive for the job "publish".
       - name: Build the image
         run: |
@@ -81,9 +87,7 @@ jobs:
             --tag "stt-gateway:$VARIANT" "${outputs[@]}" .
           df -h /
       - name: Start the image and check it
-        run: .github/scripts/smoke_image.sh "stt-gateway:$VARIANT" stt-gateway-smoke "$SMOKE"
-        env:
-          SMOKE: ${{ matrix.smoke }}
+        run: .github/scripts/smoke_image.sh "stt-gateway:$VARIANT" stt-gateway-smoke
       - name: Hand the image to the job publish
         if: env.PUBLISH == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -104,6 +108,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      cuda: ${{ steps.push.outputs.cuda }}
+      cpu: ${{ steps.push.outputs.cpu }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -114,17 +121,97 @@ jobs:
           name: cuda-image.tar
           path: ${{ runner.temp }}/images
       - name: Push the images
+        id: push
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           command -v skopeo >/dev/null || { sudo apt-get update && sudo apt-get install -y skopeo; }
-          auth=$RUNNER_TEMP/registry-auth.json
-          trap 'rm -f "$auth"' EXIT
+          export DOCKER_CONFIG=$RUNNER_TEMP/docker-config
+          auth=$DOCKER_CONFIG/config.json
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          mkdir -p "$DOCKER_CONFIG"
           skopeo login --authfile "$auth" --username "$GITHUB_ACTOR" --password-stdin ghcr.io <<<"$TOKEN"
+          short=${GITHUB_SHA:0:7}
           for variant in cpu cuda; do
-            for tag in "$variant" "$variant-${GITHUB_SHA:0:7}"; do
+            for tag in "$variant" "$variant-$short"; do
               skopeo copy --authfile "$auth" --retry-times 3 \
                 "oci-archive:$RUNNER_TEMP/images/$variant-image.tar" "docker://$IMAGE:$tag"
             done
           done
+          # One multi-arch image of the two: Docker pulls the CUDA image on amd64 and the CPU image on arm64.
+          docker buildx imagetools create --tag "$IMAGE:latest" --tag "$IMAGE:$short" \
+            "$IMAGE:cuda-$short" "$IMAGE:cpu-$short"
+          echo "### Published images" >> "$GITHUB_STEP_SUMMARY"
+          for variant in cuda cpu; do
+            tag=$IMAGE:$variant-$short
+            digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $tag"; exit 1; }
+            echo "$variant=$tag@$digest" >> "$GITHUB_OUTPUT"
+            printf '\n    %s\n' "$tag@$digest" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  bump:
+    name: bump
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: infra-bump
+    concurrency: infra-image-bump
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app
+        with:
+          client-id: ${{ secrets.INFRA_BUMP_APP_ID }}
+          private-key: ${{ secrets.INFRA_BUMP_APP_PRIVATE_KEY }}
+          owner: DrMeosch
+          repositories: infra
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open the pull request
+        env:
+          CUDA: ${{ needs.publish.outputs.cuda }}
+          CPU: ${{ needs.publish.outputs.cpu }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          BOT: ${{ steps.app.outputs.app-slug }}[bot]
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          infra=$RUNNER_TEMP/infra
+          branch=bot/image-stt-gateway
+          export GH_TOKEN=$APP_TOKEN
+          gh auth setup-git
+          git clone --quiet --depth 1 --branch master https://github.com/DrMeosch/infra.git "$infra"
+          open_pr() { gh pr list --repo DrMeosch/infra --head "$branch" --base master --json number --jq '.[].number'; }
+          pending=
+          # Assigned first, so that a failed lookup stops the step instead of reading as "none open"
+          open=$(open_pr)
+          if [ -n "$open" ]; then
+            git -C "$infra" fetch --quiet --depth 1 origin "$branch"
+            pending=FETCH_HEAD
+          fi
+          GH_TOKEN=$READ_TOKEN .github/scripts/update-pin.sh "$infra" "$CUDA" "$CPU" "$pending"
+          git -C "$infra" diff --quiet && exit 0
+          git -C "$infra" config user.name "$BOT"
+          git -C "$infra" config user.email "$(gh api "/users/$BOT" --jq .id)+$BOT@users.noreply.github.com"
+          git -C "$infra" checkout --quiet -b "$branch"
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          build="stt-gateway $version (${GITHUB_SHA:0:7})"
+          title="chore(compose): $build"
+          git -C "$infra" commit --quiet -am "$title"
+          git -C "$infra" push --quiet --force origin "$branch"
+          body="Build: https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"$'\n\n## Changelog\n\n'"Changed: $build."
+          cd "$infra"
+          # Asked again: the pull request of an earlier build may have merged while this one was prepared
+          open=$(open_pr)
+          if [ -n "$open" ]; then
+            gh pr edit "$branch" --title "$title" --body "$body" > /dev/null
+          else
+            gh pr create --head "$branch" --base master --title "$title" --body "$body" > /dev/null
+          fi
+          gh pr merge "$branch" --auto --merge --match-head-commit "$(git rev-parse HEAD)"

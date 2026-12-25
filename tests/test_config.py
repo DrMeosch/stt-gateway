@@ -2,7 +2,7 @@ import pytest
 
 from stt_gateway import config
 from stt_gateway.audio import RATE
-from stt_gateway.transcribe import RESEND_SHIFT
+from stt_gateway.server import RESEND_SHIFT
 
 
 def test_the_decided_values_fit_together():
@@ -22,11 +22,39 @@ def test_the_decided_values_ignore_the_environment():
 
 
 def test_deployment_settings_come_from_the_environment_and_empty_keeps_the_default():
-    settings = config.load({"PORT": "9000", "PARAKEET_THREADS": "", "MODEL_PATH": "/m.gguf", "FFMPEG": "/bin/ff"})
+    settings = config.load({"PORT": "9000", "ENGINE_THREADS": "", "MODEL_DIR": "/m", "FFMPEG": "/bin/ff"})
     assert settings.port == 9000
-    assert settings.parakeet_threads == config.Settings().parakeet_threads
-    assert settings.model_path == "/m.gguf"
+    assert settings.engine_threads == config.Settings().engine_threads
+    assert settings.model_dir == "/m"
     assert settings.ffmpeg == "/bin/ff"
+
+
+@pytest.mark.parametrize("old", sorted(config.REPLACED))
+def test_a_setting_no_longer_read_is_refused_with_its_replacement(old):
+    with pytest.raises(ValueError, match=f"{old} is no longer read; use"):
+        config.load({old: "1"})
+    assert config.load({old: ""}) == config.load({})
+
+
+def test_the_served_models_fit_together():
+    models = config.Settings().models
+    assert len({m.id for m in models}) == len(models)
+    assert len({m.file for m in models}) == len(models)
+    for m in models:
+        assert m.languages
+        assert len(set(m.languages)) == len(m.languages)
+        assert set(m.languages) <= set(config.LANGUAGE_NAMES)
+    # The default model, for requests that name none, is the English one, the only one cleaned of fillers.
+    assert models[0].languages == ("en",)
+    assert [m.english_cleanup for m in models] == [True] + [False] * (len(models) - 1)
+
+
+def test_a_model_is_found_by_its_name_and_the_first_is_the_default():
+    s = config.Settings()
+    assert s.model("") is s.models[0]
+    for m in s.models:
+        assert s.model(m.id) is m
+    assert s.model("whisper-1") is None
 
 
 def test_a_bad_deployment_value_is_refused_by_name():

@@ -16,7 +16,7 @@ from stt_gateway import config
 from stt_gateway.app import create_app
 from stt_gateway.audio import RATE, wav
 
-STUB = Path(__file__).with_name("fake_parakeet_server.py")
+STUB = Path(__file__).with_name("fake_engine.py")
 LOUD = 1000
 
 
@@ -71,6 +71,10 @@ class Gateway:
         found = [json.loads(line) for line in path.read_text().splitlines()]
         return [e for e in found if kind is None or e["event"] == kind]
 
+    def kinds(self) -> list[str]:
+        """The kinds of the events in order, without the engines' exits."""
+        return [e["event"] for e in self.events() if e["event"] != "exit"]
+
     def steer(self, **control: object) -> None:
         (self.state / "control.json").write_text(json.dumps(control))
 
@@ -84,20 +88,20 @@ class Gateway:
 
 @pytest.fixture
 async def gateway_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Gateway]]:
-    """Makes gateways with the fake parakeet-server and the given setting overrides."""
+    """Makes gateways with the fake engine and the given setting overrides."""
     state = tmp_path / "fake"
     state.mkdir()
-    monkeypatch.setenv("FAKE_PARAKEET_DIR", str(state))
-    launcher = tmp_path / "parakeet-server"
+    monkeypatch.setenv("FAKE_ENGINE_DIR", str(state))
+    launcher = tmp_path / "stt-engine"
     launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{STUB}" "$@"\n')
     launcher.chmod(0o755)
     made: list[Gateway] = []
 
     def make(vad: Callable[[np.ndarray], list[tuple[int, int]]] = energy_vad, **overrides: object) -> Gateway:
         fake = {
-            "parakeet_server": str(launcher),
-            "model_path": "/models/fake.gguf",
-            "parakeet_port": free_port(),
+            "engine": str(launcher),
+            "model_dir": "/models",
+            "engine_port": free_port(),
             "start_timeout": 20.0,
             "piece_timeout": 10.0,
             # Piece sizes of the tests' own, not the configured ones.

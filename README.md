@@ -1,49 +1,79 @@
 # stt-gateway
 
-An OpenAI-compatible speech-to-text service for English. It takes one ordinary upload of any length up to 2 hours,
-cuts it into pieces of about 12 seconds at pauses, and has each piece transcribed by a local
-[parakeet.cpp](https://github.com/mudler/parakeet.cpp) `parakeet-server` running NVIDIA's
-`parakeet-tdt-0.6b-v2`. It has no authentication of its own: run it behind a proxy or API gateway that
-authenticates the callers (see [Security](#security)).
+An OpenAI-compatible speech-to-text service for English, German and Russian. It takes one ordinary upload of any
+length up to 2 hours, cuts it into pieces of about 12 seconds at pauses, and has each piece transcribed by a local
+speech model run by [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), on an NVIDIA GPU or on the
+CPU. It has no authentication of its own: run it behind a proxy or API gateway that authenticates the callers (see
+[Security](#security)).
 
-Why the pieces: Parakeet's memory grows quickly with the length of what it hears (one 5-minute upload asked for
-3.57 GB on a 2 GB GPU and took the server down), and Parakeet v2 drops whole stretches of speech in long uploads.
+Why the pieces: a speech model's memory grows quickly with the length of what it hears (one 5-minute upload asked
+for 3.57 GB on a 2 GB GPU and took the server down), and Parakeet v2 drops whole stretches of speech in long uploads.
 Short pieces fit the GPU and keep every word.
+
+## Models
+
+The request's `model` field chooses the model; a request without one gets the English model.
+
+| `model` | Language | Model | Licence |
+|---|---|---|---|
+| `parakeet-tdt-0.6b-v2` (default) | English | NVIDIA [parakeet-tdt-0.6b-v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) | CC-BY-4.0 |
+| `canary-1b-flash` | German (also English, Spanish and French) | NVIDIA [canary-1b-flash](https://huggingface.co/nvidia/canary-1b-flash) | CC-BY-4.0 |
+| `gigaam-v3-e2e-rnnt` | Russian | ai-sage [GigaAM-v3](https://huggingface.co/ai-sage/GigaAM-v3) e2e RNN-T | MIT |
+
+All three are GGUF files converted and quantized by the transcribe.cpp project and are part of the image: Parakeet
+and GigaAM with 8-bit weights (Q8_0), Canary with 4-bit K-quants (Q4_K_M) to fit the GPU (see
+[Memory](#memory)). Canary is told the language of each request (German unless the request names another of its
+four), so it writes German as German, also in short pieces; see [German](#german) for why it is not Parakeet v3, and
+what it means that Canary does not time its words. The English model is the one of earlier versions, now run by
+transcribe.cpp instead of parakeet.cpp: on 40 LibriSpeech test-clean utterances (public-domain LibriVox recordings)
+it wrote the same text for 38 (measured); of the other two, one name is misheard differently by each ("Battleaxe",
+"Badleax"), and one "anyone" is now "any one", so the WER is 2.2% against 2.0%.
+
+Only one model is loaded at a time: the gateway runs it in a speech engine process of its own (`stt-engine`, see
+[`stt_gateway/engine.py`](stt_gateway/engine.py)), started for the model of the first request and stopped after
+10 minutes without one. A request for another model stops that process first, so its memory, GPU memory included, is
+free before the next model loads; switching costs the new model's load and warm-up (seconds on a GPU, about 10 s on
+the CPU), so a mix of languages is best served by one instance per model.
 
 ## What it does with a request
 
 1. Decodes the upload with ffmpeg to 16 kHz mono: the common audio formats and containers (WAV, MP3, AAC and M4A,
    Ogg Vorbis, Opus and Speex, WebM and Matroska, FLAC, WMA, AMR, AC-3 and more; the full list is in
    [`docker/build-ffmpeg.sh`](docker/build-ffmpeg.sh)), also the audio of a video file.
-2. Audio up to the piece target (12 s) goes to the server in one request. Longer audio is cut where
+2. Audio up to the piece target (12 s) goes to the engine in one request. Longer audio is cut where
    [Silero VAD](https://github.com/snakers4/silero-vad) finds pauses, as the dictation tool
-   [diktat](https://github.com/DrMeosch/diktat) does: each piece aims at 12 s and is
-   at least 5 s and at most 15 s long; where no pause fits, the cut is hard, at 15 s (when that would leave under 5 s, the stretch is cut in half instead, so no piece is under 5 s).
-3. Sends each piece with 2 s of the real audio on each side, asking for word timestamps. A word is kept only by the
-   piece whose own interval holds the word's midpoint, so a word at a cut is neither lost nor repeated. The kept
-   words are joined with single spaces and cleaned (see [Cleaning the transcript](#cleaning-the-transcript)); for
-   `verbose_json` their times are shifted to the whole upload. No request
-   to the server is ever longer than one piece plus its context (15 s + 2 x 2 s). Now and then `parakeet-server`
-   hears nothing at all in a piece of speech, depending on the exact length of the request; a piece that comes back
-   without words although Silero VAD finds speech in it is sent once more, half a second shorter (with half a second
-   of silence added instead when it ends with the audio).
-4. Starts `parakeet-server` on the first request and stops it after 10 minutes without one, so the model holds no
-   memory while nothing is transcribed. Right after each start it sends the server one request of the longest
-   length (one piece plus its context) of quiet noise: the server's memory grows with the longest request it has
-   heard and is never given back, so it takes all it will need at the start and never more later. This costs the
-   first request after a start the time of one more piece. A failed warm-up is logged and the server used as it is;
-   if the warm-up stopped the server, it is started again without one.
+   [diktat](https://github.com/DrMeosch/diktat) does: each piece aims at 12 s and is at least 5 s and at most 15 s
+   long; where no pause fits, the cut is hard, at 15 s (when that would leave under 5 s, the stretch is cut in half
+   instead, so no piece is under 5 s).
+3. Sends each piece with up to 2 s of the real audio on each side, asking for word timestamps. A word is kept by
+   the piece whose own interval holds the word's midpoint, so a word at a cut is neither lost nor repeated; the first
+   and last pieces also keep words that extend beyond the upload's outer edge. The kept words are joined with single
+   spaces and cleaned (see [Cleaning the transcript](#cleaning-the-transcript)); for `verbose_json` their times are
+   shifted to the whole upload. No request to the engine is ever longer than one
+   piece plus its context (15 s + 2 x 2 s). Canary does not time its words, so it hears each piece alone, without
+   context; see [German](#german). Now and then a model hears nothing at all in a piece of speech, depending on the
+   exact length of the request; a piece that comes back without words although Silero VAD finds speech in it is
+   sent once more, half a second shorter (with half a second of silence added instead when it ends with the audio).
+4. Starts the engine with the request's model on the first request and stops it after 10 minutes without one, so
+   no model holds memory while nothing is transcribed (see [Models](#models)). Right after each start it sends the
+   engine one request of quiet noise, as long as the longest request the model is ever sent (see
+   [Memory](#memory)): the engine's memory grows with the longest request it has heard and is never given back, so
+   it takes all it will need at the start and never more later. This costs the first request after a start the
+   time of one more piece. A failed warm-up is logged and the engine used as it is; if the engine exited during the
+   warm-up, or did not answer it in time (it hangs), it is stopped and started again without one, so the first
+   piece goes to a fresh engine.
 5. Transcribes one request at a time. Another request that arrives meanwhile is refused at once with HTTP 429 and a
    `Retry-After` header; the caller retries, or goes to another instance.
-6. If a piece fails (the server crashes, errs, hangs or answers without word timestamps), restarts the server and
-   sends that piece once more. If it fails again, the whole request fails with an error naming the piece; there is
-   never a partial transcript.
+6. If a piece fails (the engine crashes, errs, hangs or gives an answer without its text and words), restarts the
+   engine with the same model and sends that piece once more. If it fails again, the whole request fails with an
+   error naming the piece; there is never a partial transcript.
 7. Refuses audio longer than 2 hours.
 
 ## Cleaning the transcript
 
 Speech is full of hesitation sounds and accidentally repeated words, which Parakeet writes down as heard ("Yes, we
-we only had uh breakfast"). Once the pieces' words are joined, the gateway removes them as diktat does:
+we only had uh breakfast"). Once the pieces' words are joined, the gateway removes them from the transcripts of the
+English model as diktat does (the German and Russian transcripts are left as the models write them):
 
 - Filler sounds such as "uh" and "um", in any case and also held longer ("ummm"), but not inside other words, nor in
   hyphenated words ("uh-huh"), abbreviations ("ER") or units after a number ("5 um"). The sentence punctuation and
@@ -53,7 +83,53 @@ we only had uh breakfast"). Once the pieces' words are joined, the gateway remov
   Spelled-out numbers are never collapsed ("nine one one").
 
 The lists are fixed in [`stt_gateway/config.py`](stt_gateway/config.py). It applies to every response format; in
-`verbose_json` the words removed leave the segments and `words` too, and the words kept keep their times.
+`verbose_json` the words removed leave the segment text and, when requested, the top-level `words` too, while the
+words kept keep their times.
+
+## German
+
+The German model is NVIDIA's canary-1b-flash, not Parakeet v3 (`parakeet-tdt-0.6b-v3`, NVIDIA's multilingual
+Parakeet), because Parakeet v3 cannot be told the language. It detects the language itself, and its GGUF file has no
+language prompt: transcribe.cpp ignores a language for it (told `de`, it wrote exactly the text it wrote without).
+In short pieces it now and then takes German speech for English and writes English-sounding nonsense. Canary is told
+the language in its prompt and writes the language it is told.
+
+Measured with transcribe.cpp 0.6.0 on the CPU of a 2-core amd64 test machine: 60 German utterances (14.8 minutes,
+9 speakers) of the test set of
+[Multilingual LibriSpeech](https://huggingface.co/datasets/facebook/multilingual_librispeech), which are
+public-domain LibriVox recordings. Each utterance was transcribed whole for the word error rate (WER) and,
+to see drift into another language, also cut into 5-second pieces transcribed alone:
+
+| Model, weights | WER | 5 s pieces with drift (of 175) | Utterances with WER over 50% |
+|---|---|---|---|
+| parakeet-tdt-0.6b-v3, Q8_0, language detected | 9.7% | 19 | 4 |
+| parakeet-tdt-0.6b-v3, Q8_0, told `de` | 9.7% (the same text) | 19 | 4 |
+| nemotron-labs-unified-asr-0.6b, Q8_0, told `de` | 9.0% | 12 | 3 |
+| canary-180m-flash, Q8_0, told `de` | 4.2% | 3 | 0 |
+| canary-1b-flash, Q8_0, told `de` | 4.1% | 3 | 0 |
+| canary-1b-flash, Q5_K_M, told `de` | 4.2% | 3 | 0 |
+| **canary-1b-flash, Q4_K_M, told `de` (the image's)** | 4.0% | 3 | 0 |
+
+A piece has drifted when under half of its words are in the utterance's text. The three of the Canary models are
+German words heard wrong or a book title read out that the reference text leaves out, not another language; those
+of Parakeet v3 are English words. The image has canary-1b-flash with 4-bit K-quants (Q4_K_M): as accurate as the
+8-bit file here (and on LibriSpeech, 1.59% against 1.62%, as published with the GGUF files), it fits the GPU (see
+[Memory](#memory)) and on the CPU it is a little faster (0.65 against 0.75 times the length of the audio, measured).
+canary-180m-flash is as accurate on these recordings and much smaller, but its published German WER on FLEURS is
+7.33% against 6.13% for canary-1b-flash.
+
+Canary is told the request's `language` (`de` when absent; also `en`, `es` or `fr`) and always transcribes; it is
+never asked to translate.
+
+**No word timestamps.** transcribe.cpp does not give Canary's word times (upstream they are experimental, and the
+port leaves them out). So the gateway sends each piece to Canary alone, without the 2 s of context on each side, and
+takes all the words of a piece as its own; the text is joined as for the other models (Canary writes a space before
+punctuation, "hatten , legte", which the gateway joins to the word before it). What this changes:
+
+- Most cuts are at pauses Silero VAD finds, where no word is cut. Where no pause fits within 15 s the cut is hard,
+  and a word right at it may be lost or heard in part by both pieces; the timed models keep such a word whole.
+- `verbose_json` has one segment for each piece that contributes words after cleanup, with that piece's times, but
+  no `words`: asking for them (`timestamp_granularities[]=word`) is refused with 400 `unsupported_timestamp_granularity`.
 
 ## API
 
@@ -62,98 +138,147 @@ The lists are fixed in [`stt_gateway/config.py`](stt_gateway/config.py). It appl
 | Field | |
 |---|---|
 | `file` | the audio, required |
-| `response_format` | `json` (default, `{"text": ...}`), `text`, or `verbose_json` (`duration`, `text`, one segment per piece with words) |
-| `timestamp_granularities[]` | `word` adds `words` (`word`, `start`, `end`, in seconds) to `verbose_json` |
-| `model`, `language`, `prompt`, ... | accepted and ignored: the model is fixed and English |
+| `response_format` | `json` (default, `{"text": ...}`), `text`, or `verbose_json` (`task`, `language`, `duration`, `text`, one segment for each piece that contributes words after cleanup) |
+| `timestamp_granularities[]` | In `verbose_json`, `word` adds top-level `words` (`word`, `start`, `end`, in seconds); other response formats ignore it. For `canary-1b-flash`, which does not time its words, it is refused with `verbose_json` |
+| `model` | the model, one of [Models](#models); `parakeet-tdt-0.6b-v2` when absent or empty |
+| `language` | the language of the audio as an ISO 639-1 code (`en`, `de`, `ru`, ...; case and a region such as `en-US` or `de_DE` are ignored); the model's own language when absent. It never chooses the model. `canary-1b-flash` is told it (`de`, `en`, `es` or `fr`); the English and Russian models take only their one language |
+| `prompt`, `temperature`, ... | accepted and ignored |
 
 Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`:
 
 | Status | `code` | When |
 |---|---|---|
 | 400 | `missing_file`, `invalid_form`, `invalid_audio`, `unsupported_response_format` | a bad request; the upload is not audio, or holds none |
+| 400 | `model_not_found` | `model` names no model of the gateway; the message lists them. There is no fallback to another model |
+| 400 | `unsupported_language` | the model does not transcribe the `language` asked for; the message lists those it does |
+| 400 | `unsupported_timestamp_granularity` | word timestamps (`verbose_json` with `timestamp_granularities[]=word`) from a model that does not time its words |
 | 400 | `audio_too_long` | more than 2 hours of audio |
 | 429 | `busy` | another request is being transcribed; see `Retry-After` |
-| 502 | `transcription_failed` | a piece failed twice, or the server did not start (twice) |
+| 502 | `transcription_failed` | a piece failed twice, or the engine did not start (twice) |
 
-`GET /health` answers `{"status": "ok"}` while the gateway runs; it does not start `parakeet-server`.
-`GET /v1/models` answers the available model list with `parakeet-tdt-0.6b-v2`; it does not start `parakeet-server`.
+`verbose_json` names the language transcribed (`english`, `german`, `russian`, `spanish` or `french`).
+
+`GET /health` answers `{"status": "ok"}` while the gateway runs; it does not start the engine.
+`GET /v1/models` answers `{"object": "list", "data": [...]}`. Each model entry has its `id`, `object: "model"`, the current Unix-second `created` time, and `owned_by: "stt-gateway"`; the entries are in the table's order. It does not start the engine or get refused while a transcription is busy.
 
 ## Settings
 
-The decided values are fixed in [`stt_gateway/config.py`](stt_gateway/config.py): pieces of target 12 s, at most 15 s,
-at least 5 s, with 2 s of context; 10 minutes idle before `parakeet-server` stops; uploads up to 2 hours; the filler
-sounds removed and the doubles kept. Only the
-deployment settings below are read from environment variables; an unset or empty one keeps its default.
+The decided values are fixed in [`stt_gateway/config.py`](stt_gateway/config.py): pieces of target 12 s, at most
+15 s, at least 5 s, with 2 s of context; 10 minutes idle before the engine stops; the models and their languages;
+uploads up to 2 hours; the filler sounds removed and the doubles kept. Only the deployment settings below are read
+from environment variables; an unset or empty one keeps its default.
 
 | Variable | Effect |
 |---|---|
 | `HOST`, `PORT` | address the gateway listens on (all interfaces, port 8000) |
-| `MODEL_PATH` | the Parakeet model file `parakeet-server` loads (the one in the image) |
+| `MODEL_DIR` | the directory of the model files, each named `<model>.gguf` (the image's `/opt/models`) |
 | `VAD_MODEL_PATH` | the Silero VAD model file (the one in the image) |
-| `PARAKEET_SERVER` | the `parakeet-server` program the gateway starts |
-| `PARAKEET_PORT` | port of `parakeet-server`, on 127.0.0.1 only, inside the container |
-| `PARAKEET_THREADS` | CPU threads of `parakeet-server`; 0 leaves it its own default (all cores) |
+| `ENGINE` | the speech engine program the gateway starts (the image's `stt-engine`) |
+| `ENGINE_PORT` | port of the engine, on 127.0.0.1 only, inside the container (8081) |
+| `ENGINE_THREADS` | CPU threads of the engine; 0 leaves the value to the engine's own default |
 | `FFMPEG` | the ffmpeg program |
+
+`MODEL_PATH`, `PARAKEET_SERVER`, `PARAKEET_PORT` and `PARAKEET_THREADS` of earlier versions are no longer read; the
+gateway refuses to start while one is set, naming its replacement.
 
 ## Images
 
-One code base, two images, built and tested by GitHub Actions
-([`.github/workflows/images.yml`](.github/workflows/images.yml)) and published to `ghcr.io/drmeosch/stt-gateway` on
-every push to `main`:
+One code base, built and tested by GitHub Actions ([`.github/workflows/images.yml`](.github/workflows/images.yml))
+and published to `ghcr.io/drmeosch/stt-gateway` on every push to `main`:
 
 | Tag | For |
 |---|---|
-| `cpu`, `cpu-<short sha>` | CPU only, linux/arm64. On CPUs with the dot-product instructions (ARMv8.2 and later server CPUs) it runs a build about twice as fast as the plain ARMv8 one it falls back to. |
-| `cuda`, `cuda-<short sha>` | NVIDIA GPUs of compute capability 5.0 and 5.2 (Maxwell) with CUDA 12, linux/amd64. Needs an NVIDIA driver for CUDA 12.9 (575 or later; the 580 drivers are the last for Maxwell) and the NVIDIA Container Toolkit. It runs on a Quadro M620 (compute capability 5.0). |
+| `latest`, `<short sha>` | Any machine: one tag for both platforms, linux/amd64 the `cuda` image and linux/arm64 the `cpu` image; Docker pulls the one for the machine. |
+| `cuda`, `cuda-<short sha>` | linux/amd64. NVIDIA GPUs of compute capability 5.0 and 5.2 (Maxwell) with CUDA 12: needs an NVIDIA driver for CUDA 12.9 (575 or later; the 580 drivers are the last for Maxwell) and the NVIDIA Container Toolkit. Without a GPU it runs on the CPU. |
+| `cpu`, `cpu-<short sha>` | linux/arm64, CPU only. |
 
-The images hold the model files (NVIDIA's `parakeet-tdt-0.6b-v2`, CC-BY-4.0, converted to GGUF by the parakeet.cpp
-project, and Silero VAD, MIT; see [Licence](#licence)), fetched and checked against their SHA-256 when the image is
-built: the CPU image the model with 8-bit weights (about 0.9 GB), the CUDA image with 5-bit K-quant weights (about
-0.7 GB, 190 MiB less GPU memory). A container downloads nothing and needs no volume.
-The gateway is the container's main process and runs `parakeet-server` itself, so it needs no Docker access.
+After a publish, the workflow also proposes the new `cuda` and `cpu` images, pinned by digest, to the maintainer's
+deployment, as a pull request in its repository.
 
-Run the CPU image:
+The engine chooses where a model runs each time it loads one: on the GPU when CUDA finds one, and otherwise on the
+CPU, with the build of ggml's CPU code for the best instruction set the CPU has (from plain x86-64 to AVX-512 on amd64,
+from ARMv8.0 to SME on arm64). The gateway's log names the device for every load, for example
+`loaded /opt/models/canary-1b-flash.gguf in 2.1 s on CPU (CPU, Intel(R) Xeon(R) CPU E3-1225 v5 @ 3.30GHz)`. So the
+`cuda` image, and `latest` on amd64, also runs on a machine without a GPU, or when started without `--gpus`; each
+start of the engine then logs that CUDA found no usable driver.
+
+The images hold the model files (see [Models](#models) and [Licence](#licence)) and Silero VAD, fetched and checked
+against their SHA-256 when the image is built. A container downloads nothing and needs no volume. The gateway is the
+container's main process and starts the engine itself, so it needs no Docker access.
+
+Run it on the CPU:
 
 ```sh
-docker run -d --name stt-gateway -p 127.0.0.1:8000:8000 ghcr.io/drmeosch/stt-gateway:cpu
+docker run -d --name stt-gateway -p 127.0.0.1:8000:8000 ghcr.io/drmeosch/stt-gateway:latest
 curl -F file=@speech.ogg http://127.0.0.1:8000/v1/audio/transcriptions
+curl -F file=@sprache.ogg -F model=canary-1b-flash http://127.0.0.1:8000/v1/audio/transcriptions
+curl -F file=@rech.ogg -F model=gigaam-v3-e2e-rnnt http://127.0.0.1:8000/v1/audio/transcriptions
 ```
 
-Run the CUDA image:
+Run it on an NVIDIA GPU:
 
 ```sh
-docker run -d --name stt-gateway --gpus all -p 127.0.0.1:8000:8000 ghcr.io/drmeosch/stt-gateway:cuda
+docker run -d --name stt-gateway --gpus all -p 127.0.0.1:8000:8000 ghcr.io/drmeosch/stt-gateway:latest
 ```
 
-Memory: on a 2-core arm64 CPU, the CPU image transcribing 5 to 9 minutes of speech peaked at 1.3 to 2.2 GB
-(the container, with the 0.9 GB model, measured with the earlier pieces of up to 30 s), at about 0.4 times the
-length of the audio; one unsplit 5-minute request to `parakeet-server` alone peaked at 6.2 GB, and an unsplit
-9-minute one ran out of 12.5 GB.
+## Memory
 
-GPU memory: with the CUDA image, `parakeet-server` holds about 0.9 to 1 GB of GPU memory while it runs (derived
-from the model and graph sizes, not measured on a card): its CUDA context, the 0.7 GB model, and the buffers of the
-longest request, which the warm-up takes at the start. A longer upload needs no more, as no request is longer than
-one piece plus its context (see [`stt_gateway/config.py`](stt_gateway/config.py)); it is all freed when the server
-stops after the idle timeout. This leaves room for a second GPU service, such as text to speech, on a 2 GB card.
+Only the loaded model takes memory, one at a time (see [Models](#models)); it is all given back when the engine
+stops after the idle timeout or for another model. Each figure below is marked as measured, derived (computed from
+measured or published sizes) or sourced (published by others). The figures of the longest request come from one
+request of real speech of that length: 19 s (a 15 s piece with 2 s of context on each side) for Parakeet and GigaAM,
+15.5 s (a 15 s piece sent once more with silence added) for Canary, which hears its pieces without context.
+
+| | parakeet-tdt-0.6b-v2 (Q8_0) | canary-1b-flash (Q4_K_M) | gigaam-v3-e2e-rnnt (Q8_0) |
+|---|---|---|---|
+| Model file | 0.73 GB | 0.68 GB | 0.27 GB |
+| Weights in memory (measured) | 696 MiB | 646 MiB | 261 MiB |
+| Compute buffers of the longest request (measured, CPU) | 78 MiB | 210 MiB and an 18 MiB decoder cache | 21 MiB |
+| Engine process peak, longest request, CPU (measured) | 1.31 GB | 1.45 GB | 0.48 GB |
+| Engine process peak over the test recordings, CPU (measured) | 1.37 GB | 1.56 GB | 0.51 GB |
+| GPU memory (derived) | about 1.0 GB | about 1.1 GB | about 0.45 GB |
+
+Measured with transcribe.cpp 0.6.0 on a 2-core amd64 CPU without a GPU. On the CPU, the process peak holds the
+weights (memory-mapped from the file, so in reclaimable page cache), the compute buffers, the model's convolution
+weights converted from 16 to 32 bits for the CPU, and Python. The test recordings are those of [German](#german),
+40 Russian utterances of [Russian LibriSpeech](https://www.openslr.org/96/) and 40 English ones of LibriSpeech
+test-clean (all public-domain LibriVox recordings), each transcribed whole, some longer than any piece.
+
+GPU memory is derived, not measured on a card: the weights, the compute buffers of the longest request (the same
+graph as on the CPU) and an estimate of 0.15 GB for the CUDA context, cuBLAS and ggml's CUDA memory pool. The warm-up
+after each start takes the buffers of the longest request at once, and no request is ever longer, so it does not grow
+later. This leaves about 0.9 GB of a 2 GB card to a second GPU service, such as text to speech. The 8-bit Canary file
+(1.05 GB of weights, about 1.45 GB in all) would leave about half a gigabyte less.
+
+Speed on that CPU, in seconds per second of audio (measured): Parakeet 0.51, Canary 0.65, GigaAM 0.39.
 
 ## Development
 
 The code is Python (`stt_gateway/`); its dependencies are pinned with hashes in `requirements.txt`, generated from
-`requirements.in` as its first line shows. The tests run against a fake `parakeet-server`
-([`tests/fake_parakeet_server.py`](tests/fake_parakeet_server.py)) and need ffmpeg and the Silero model; the image's
-`test` target runs them with both:
+`requirements.in` as its first line shows. The tests run against a fake engine
+([`tests/fake_engine.py`](tests/fake_engine.py)) and need ffmpeg and the Silero model; the image's `test` target
+runs them with both:
 
 ```sh
 docker buildx build --target test .
 ```
 
+This builds the default `cpu` variant (on amd64 or arm64); `--build-arg VARIANT=cuda` builds the `cuda` variant,
+amd64 only (the tests need no GPU).
+
+The image builds of CI also run a smoke test ([`.github/scripts/smoke_image.sh`](.github/scripts/smoke_image.sh)): it
+transcribes generated audio and then one short public-domain speech clip per language
+([`.github/scripts/speech/`](.github/scripts/speech/README.md)) with every model that takes the language, through the
+real engine and models.
+
 Locally, with the dependencies of `requirements.txt` and `requirements-test.txt` installed:
 `VAD_MODEL_PATH=<silero_vad.onnx> FFMPEG=<ffmpeg> python -m pytest`.
 
 Build an image: `docker buildx build --build-arg VARIANT=cpu .` or `--build-arg VARIANT=cuda`. The base images,
-the parakeet.cpp commit, the FFmpeg release and both model files are pinned in the [`Dockerfile`](Dockerfile).
-ffmpeg is built from source in the image ([`docker/build-ffmpeg.sh`](docker/build-ffmpeg.sh)) with only what the
-gateway needs: audio decoders and containers, the `file` and `pipe` protocols, no network.
+the transcribe.cpp commit, the FFmpeg release and the model files are pinned in the [`Dockerfile`](Dockerfile).
+transcribe.cpp is built by [`docker/build-transcribe.sh`](docker/build-transcribe.sh); ffmpeg is built from source
+in the image ([`docker/build-ffmpeg.sh`](docker/build-ffmpeg.sh)) with only what the gateway needs: audio decoders
+and containers, the `file` and `pipe` protocols, no network.
 
 ## Security
 
@@ -179,10 +304,12 @@ stt-gateway is released under the [MIT licence](LICENSE). The images contain thi
 their own licences, listed with their notices in [THIRD-PARTY.md](THIRD-PARTY.md) and copied into each image under
 `/usr/share/doc/stt-gateway/`:
 
-- `parakeet-tdt-0.6b-v2` by NVIDIA (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2), licensed under CC-BY-4.0
-  (https://creativecommons.org/licenses/by/4.0/); converted to GGUF and quantized (q8_0, q5_k) by the parakeet.cpp
-  project (https://huggingface.co/mudler/parakeet-cpp-gguf).
-- parakeet.cpp, ggml, cpp-httplib and Silero VAD under the MIT licence; dr_wav under MIT No Attribution.
+- `parakeet-tdt-0.6b-v2` (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) and `canary-1b-flash`
+  (https://huggingface.co/nvidia/canary-1b-flash) by NVIDIA, licensed under CC-BY-4.0
+  (https://creativecommons.org/licenses/by/4.0/); GigaAM-v3 by ai-sage (https://huggingface.co/ai-sage/GigaAM-v3)
+  under the MIT licence. All three converted to GGUF and quantized by the transcribe.cpp project
+  (https://huggingface.co/handy-computer).
+- transcribe.cpp, ggml, miniz and Silero VAD under the MIT licence.
 - ffmpeg under the LGPL 2.1 or later; the image holds its source tarball and build script under
   `/usr/share/doc/stt-gateway/ffmpeg/`.
 - The `cuda` image is built on NVIDIA's CUDA runtime image and contains NVIDIA CUDA components, which are licensed

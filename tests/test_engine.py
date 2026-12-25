@@ -1,0 +1,108 @@
+"""The engine process's own code, without a model: the words it makes and its HTTP protocol."""
+
+import io
+import threading
+import wave
+from http.server import HTTPServer
+from types import SimpleNamespace
+
+import httpx
+import numpy as np
+import pytest
+
+from stt_gateway import engine
+from stt_gateway.audio import wav
+
+
+def timed(*items: tuple[str, int, int]) -> list[SimpleNamespace]:
+    return [SimpleNamespace(text=text, t0_ms=t0, t1_ms=t1) for text, t0, t1 in items]
+
+
+def test_words_are_taken_as_they_are_when_the_model_times_words():
+    result = SimpleNamespace(words=timed((" Hello", 80, 400), ("world.", 480, 920)), tokens=timed(("▁x", 0, 40)))
+    assert engine.words_of(result) == [
+        {"word": "Hello", "start": 0.08, "end": 0.4},
+        {"word": "world.", "start": 0.48, "end": 0.92},
+    ]
+
+
+def test_words_are_made_of_tokens_when_the_model_times_only_tokens():
+    tokens = timed(
+        ("▁При", 0, 40), ("вет", 80, 120), (",", 120, 160), ("▁мир", 400, 440), ("▁", 500, 540), ("!", 560, 600)
+    )
+    result = SimpleNamespace(words=[], tokens=tokens)
+    assert engine.words_of(result) == [
+        {"word": "Привет,", "start": 0.0, "end": 0.16},
+        {"word": "мир!", "start": 0.4, "end": 0.6},
+    ]
+
+
+def test_a_lone_word_mark_starts_the_word_of_the_next_token():
+    tokens = [("▁мо", 1040, 1080), ("ей", 1200, 1240), ("▁", 1360, 1400), ("ца", 1400, 1440), ("ри", 1520, 1560)]
+    assert engine.join_tokens(tokens) == [("моей", 1040, 1240), ("цари", 1360, 1560)]
+    tokens = [("▁я", 0, 40), ("▁", 80, 120), ("▁", 120, 160), ("пи", 160, 200), ("сал", 240, 280)]
+    assert engine.join_tokens(tokens) == [("я", 0, 40), ("писал", 80, 280)]
+
+
+def test_tokens_before_the_first_word_mark_start_a_word():
+    assert engine.join_tokens([("a", 0, 40), ("b", 40, 80), (" c", 120, 160)]) == [("ab", 0, 80), ("c", 120, 160)]
+    assert engine.join_tokens([]) == []
+
+
+def stereo_wav(frames: int) -> bytes:
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(bytes(4 * frames))
+    return out.getvalue()
+
+
+class StubEngine:
+    def __init__(self) -> None:
+        self.heard: list[tuple[int, str | None]] = []
+
+    def transcribe(self, pcm: np.ndarray, language: str | None) -> dict:
+        self.heard.append((len(pcm), language))
+        if language == "xx":
+            raise RuntimeError("the native engine failed")
+        return {"text": "hi", "words": [{"word": "hi", "start": 0.0, "end": 0.5}]}
+
+
+@pytest.fixture
+def served():
+    stub = StubEngine()
+    server = HTTPServer(("127.0.0.1", 0), engine.handler(stub))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    with httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}") as client:
+        yield client, stub
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_engine_answers_health_and_transcriptions(served):
+    client, stub = served
+    assert client.get("/health").status_code == 200
+    samples = np.zeros(1600, dtype=np.int16)
+    r = client.post("/v1/audio/transcriptions", files={"file": ("a.wav", wav(samples))}, data={"language": "de"})
+    assert r.status_code == 200
+    assert r.json() == {"text": "hi", "words": [{"word": "hi", "start": 0.0, "end": 0.5}]}
+    r = client.post("/v1/audio/transcriptions", files={"file": ("a.wav", wav(samples))})
+    assert r.status_code == 200
+    assert stub.heard == [(1600, "de"), (1600, None)]
+
+
+def test_the_engine_refuses_what_is_not_a_16_khz_mono_wav_and_reports_its_failures(served):
+    client, stub = served
+    r = client.post("/v1/audio/transcriptions", files={"file": ("a.wav", b"not a wav")})
+    assert r.status_code == 400
+    r = client.post("/v1/audio/transcriptions", files={"file": ("a.wav", stereo_wav(1600))})
+    assert r.status_code == 400
+    short = wav(np.zeros(160, dtype=np.int16))
+    r = client.post("/v1/audio/transcriptions", files={"file": ("a.wav", short)}, data={"language": "xx"})
+    assert r.status_code == 500
+    assert "the native engine failed" in r.json()["error"]["message"]
+    assert client.get("/nowhere").status_code == 404
+    assert stub.heard == [(160, "xx")]

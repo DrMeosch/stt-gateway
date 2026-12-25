@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""A stand-in for parakeet-server: the same command line and HTTP shape, no model.
+"""A stand-in for the speech engine (stt_gateway.engine): the same command line and HTTP shape, no model.
 
 It "hears" a word wherever the audio is loud: each run of loud 10 ms frames is one word, named after its peak
 sample value (`w<peak>`), with its start and end in seconds from the start of the uploaded WAV. So a word cut by
 a piece boundary is heard, shortened, by both pieces, as a real model would.
 
-The directory in FAKE_PARAKEET_DIR records what happens and steers failures:
-- events.jsonl: one line per start ({"event": "start"}) and per transcription request
+The directory in FAKE_ENGINE_DIR records what happens and steers failures:
+- events.jsonl: one line per start ({"event": "start", "pid": ..., "model": ...}), per exit after SIGTERM
+  ({"event": "exit", "pid": ...}) and per transcription request
   ({"event": "request", "samples": ..., "rate": ..., "fields": {...}}); a request whose upload is named
   warm-up.wav, the gateway's warm-up, is recorded as {"event": "warm_up", ...} instead.
 - control.json (optional): {"fail_start": true} exits at start; {"fail": {"<n>": "<how>"}} fails the n-th
   request, and {"fail_warm_up": {"<n>": "<how>"}} the n-th warm-up, counted over all starts (how: "crash" exits,
-  "error" answers HTTP 500, "hang" never answers, "no_words" answers without word timestamps, "silent" answers
-  without any words); {"delay": <seconds>} delays every answer; {"say": {"w<peak>": "<text>"}}
-  hears those words as the given text instead.
+  "error" answers HTTP 500, "hang" never answers, nor any later transcription request: the server is stuck,
+  "no_words" answers without word timestamps, "silent" answers without any words); {"delay": <seconds>} delays
+  every answer; {"say": {"w<peak>": "<text>"}} hears those words as the given text instead;
+  {"load_delay": <seconds>} delays the start of answering (the model loading).
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import argparse
 import io
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -32,10 +35,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 
-STATE = os.environ["FAKE_PARAKEET_DIR"]
+STATE = os.environ["FAKE_ENGINE_DIR"]
 LOUD = 1000
 FRAME = 0.01
 lock = threading.Lock()
+stuck = threading.Event()
 
 
 def control() -> dict:
@@ -114,7 +118,8 @@ class Handler(BaseHTTPRequestHandler):
         how = steer.get("fail_warm_up" if warm_up else "fail", {}).get(str(n))
         if how == "crash":
             os._exit(3)
-        if how == "hang":
+        if how == "hang" or stuck.is_set():
+            stuck.set()
             time.sleep(3600)
         if how == "error":
             self.answer(500, {"error": {"message": "internal transcription error", "type": "server_error"}})
@@ -146,9 +151,16 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--threads", type=int, default=0)
     args = parser.parse_args()
-    record({"event": "start", "model": args.model, "threads": args.threads})
+    record({"event": "start", "pid": os.getpid(), "model": args.model, "threads": args.threads})
     if control().get("fail_start"):
         sys.exit(1)
+    time.sleep(control().get("load_delay", 0))
+
+    def terminate(*_: object) -> None:
+        record({"event": "exit", "pid": os.getpid(), "model": args.model})
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, terminate)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 
 

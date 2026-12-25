@@ -18,5 +18,5 @@ answer when the report has been read; this is a spare-time project, so there is 
 The gateway has no authentication by design and must run behind an authenticating proxy, inside a trusted network
 (see [Security in the README](README.md#security)). Reports that it can be used without credentials when exposed
 directly, that it serves one request at a time, or that it accepts uploads of any size describe documented behaviour,
-not vulnerabilities. Reports about code that runs on an upload (ffmpeg, parakeet-server, the gateway itself) are
+not vulnerabilities. Reports about code that runs on an upload (ffmpeg, the speech engine, the gateway itself) are
 welcome, as are reports about the images' contents.

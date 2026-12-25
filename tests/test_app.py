@@ -1,5 +1,6 @@
 import asyncio
 import io
+import os
 import subprocess
 import time
 import wave
@@ -7,7 +8,7 @@ import wave
 import numpy as np
 import pytest
 
-from stt_gateway.transcribe import RESEND_SHIFT
+from stt_gateway.server import RESEND_SHIFT
 
 from .conftest import s, speech
 
@@ -104,7 +105,7 @@ async def test_the_server_starts_on_the_first_request_and_stops_when_idle(gatewa
     samples, _, _ = talk(5.0)
     assert (await g.transcribe(samples)).status_code == 200
     assert len(g.events("start")) == 1
-    assert g.events("start")[0]["model"] == g.settings.model_path
+    assert g.events("start")[0]["model"] == os.path.join(g.settings.model_dir, g.settings.models[0].file)
     assert g.running
     # A request within the idle time uses the running server.
     assert (await g.transcribe(samples)).status_code == 200
@@ -123,7 +124,7 @@ async def test_each_start_warms_the_server_up_once_with_the_longest_request(gate
     await asyncio.sleep(1.5)
     assert not g.running
     assert (await g.transcribe(samples)).status_code == 200
-    kinds = [e["event"] for e in g.events()]
+    kinds = g.kinds()
     assert kinds == ["start", "warm_up", "request", "request", "start", "warm_up", "request"]
     longest = s(g.settings.piece_max) + 2 * s(g.settings.piece_context)
     for warm_up in g.events("warm_up"):
@@ -132,7 +133,7 @@ async def test_each_start_warms_the_server_up_once_with_the_longest_request(gate
         assert warm_up["fields"] == g.events("request")[0]["fields"]
 
 
-@pytest.mark.parametrize("how", ["error", "hang", "no_words"])
+@pytest.mark.parametrize("how", ["error", "no_words"])
 async def test_a_failed_warm_up_leaves_the_server_in_use(gateway_factory, how):
     g = gateway_factory(piece_timeout=1.0)
     g.steer(fail_warm_up={"1": how})
@@ -152,7 +153,34 @@ async def test_a_warm_up_that_kills_the_server_starts_it_again_without_one(gatew
     r = await g.transcribe(samples)
     assert r.status_code == 200
     assert r.json() == {"text": " ".join(names)}
-    assert [e["event"] for e in g.events()] == ["start", "warm_up", "start", "request"]
+    assert g.kinds() == ["start", "warm_up", "start", "request"]
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+async def test_a_warm_up_that_hangs_stops_the_server_and_starts_it_again_without_one(gateway_factory):
+    g = gateway_factory(piece_timeout=3.0, idle_timeout=0.5)
+    g.steer(fail_warm_up={"1": "hang", "2": "hang"})
+    samples, names, _ = talk(5.0)
+    for start in range(2):  # the first start, and a later one after an idle stop
+        r = await g.transcribe(samples)
+        assert r.status_code == 200
+        assert r.json() == {"text": " ".join(names)}
+        # The piece went only to the fresh server, never to the stuck one first (the fake records a request
+        # even when it then never answers), so the request waited for one timeout, not two.
+        kinds = g.kinds()
+        assert kinds == ["start", "warm_up", "start", "request"] * (start + 1)
+        hung, fresh = (e["pid"] for e in g.events("start")[-2:])
+        assert not alive(hung)
+        assert alive(fresh) and g.running
+        await asyncio.sleep(1.5)
+        assert not g.running
 
 
 async def test_a_request_while_busy_is_refused_at_once_with_retry_after(gateway_factory):
@@ -380,19 +408,18 @@ async def test_health_does_not_start_the_server(gateway_factory):
     assert g.events() == []
 
 
-async def test_model_list_has_the_fixed_model(gateway_factory):
+async def test_model_list_has_every_served_model(gateway_factory):
     g = gateway_factory()
     r = await g.client.get("/v1/models")
     assert r.status_code == 200
     body = r.json()
     assert body["object"] == "list"
-    assert len(body["data"]) == 1
-    model = body["data"][0]
-    assert set(model) == {"id", "object", "created", "owned_by"}
-    assert model["id"] == "parakeet-tdt-0.6b-v2"
-    assert model["object"] == "model"
-    assert type(model["created"]) is int
-    assert isinstance(model["owned_by"], str)
+    assert [model["id"] for model in body["data"]] == [m.id for m in g.settings.models]
+    for model in body["data"]:
+        assert set(model) == {"id", "object", "created", "owned_by"}
+        assert model["object"] == "model"
+        assert type(model["created"]) is int
+        assert isinstance(model["owned_by"], str)
     assert g.events() == []
 
 

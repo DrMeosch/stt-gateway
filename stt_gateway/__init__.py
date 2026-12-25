@@ -1,4 +1,4 @@
-"""OpenAI-compatible speech-to-text gateway that splits long audio at pauses for a local parakeet-server."""
+"""OpenAI-compatible speech-to-text gateway that splits long audio at pauses for local speech models."""
 
 import os
 

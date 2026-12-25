@@ -12,18 +12,13 @@ import numpy as np
 
 from . import audio, cleanup, pieces
 from .audio import RATE
-from .config import Settings
+from .config import Model, Settings
 from .pieces import Word
-from .server import ParakeetServer, ServerError, longest_request
+from .server import RESEND_SHIFT, EngineServer, Heard, ServerError, context, longest_request
 
 log = logging.getLogger("stt_gateway.transcribe")
 
 Vad = Callable[[np.ndarray], list[tuple[int, int]]]
-
-# parakeet-server now and then hears nothing at all in a request of speech, depending on the request's exact length
-# to a hundredth of a second; a piece that came back without words although it holds speech is sent once more, this
-# much shorter or longer.
-RESEND_SHIFT = round(0.5 * RATE)
 
 
 class TranscriptionFailed(Exception):
@@ -53,7 +48,7 @@ def seconds(samples: int) -> float:
 
 
 class Transcriber:
-    def __init__(self, settings: Settings, server: ParakeetServer, vad: Vad) -> None:
+    def __init__(self, settings: Settings, server: EngineServer, vad: Vad) -> None:
         self._settings = settings
         self._server = server
         self._vad = vad
@@ -62,23 +57,24 @@ class Transcriber:
             max=round(settings.piece_max * RATE),
             min=round(settings.piece_min * RATE),
         )
-        self._context = round(settings.piece_context * RATE)
-        self._longest_request = longest_request(settings)
 
-    async def __call__(self, samples: np.ndarray) -> Transcript:
+    async def __call__(self, samples: np.ndarray, model: Model, language: str | None) -> Transcript:
+        """The transcript of 16 kHz `samples` heard by `model`, which is told `language` unless it is None."""
         total = len(samples)
         began = time.monotonic()
         found = pieces.pauses(await asyncio.to_thread(self._vad, samples)) if total > self._cuts.target else []
         planned = pieces.plan(total, found, self._cuts)
         log.info("%.1f s of audio; pieces: %d; pauses found: %d", seconds(total), len(planned), len(found))
+        around = context(self._settings, model)
+        longest = longest_request(self._settings, model)
         owned: list[tuple[tuple[int, int], list[Word]]] = []
         for number, piece in enumerate(planned, 1):
-            start, end = pieces.window(piece, total, self._context)
-            if end - start > self._longest_request:  # never: plan() keeps every piece within the maximum
+            start, end = pieces.window(piece, total, around)
+            if end - start > longest:  # never: plan() keeps every piece within the maximum
                 raise RuntimeError(f"piece {piece} with its context is longer than the longest request")
             sent = time.monotonic()
-            heard = await self._piece(audio.wav(samples[start:end]), number, len(planned), piece)
-            kept = pieces.own_words(heard, start, piece, total)
+            heard = await self._piece(audio.wav(samples[start:end]), model, language, number, len(planned), piece)
+            kept = pieces.own_words(piece_words(heard, model, piece), start, piece, total)
             if not kept and await asyncio.to_thread(self._vad, samples[piece[0] : piece[1]]):
                 request = resend(samples, start, end, piece)
                 log.warning(
@@ -91,8 +87,8 @@ class Transcriber:
                     seconds(len(request)),
                     seconds(end - start),
                 )
-                heard = await self._piece(audio.wav(request), number, len(planned), piece)
-                kept = pieces.own_words(heard, start, piece, total)
+                heard = await self._piece(audio.wav(request), model, language, number, len(planned), piece)
+                kept = pieces.own_words(piece_words(heard, model, piece), start, piece, total)
             log.info(
                 "piece %d of %d (%.1f-%.1f s): %d words in %.1f s",
                 number,
@@ -104,15 +100,20 @@ class Transcriber:
             )
             owned.append((piece, kept))
         log.info("transcribed %.1f s of audio in %.1f s", seconds(total), time.monotonic() - began)
-        words, segments = self._clean(owned)
+        words, segments = self._clean(owned, model)
         return Transcript(duration=round(seconds(total), 3), words=words, segments=segments)
 
-    def _clean(self, owned: list[tuple[tuple[int, int], list[Word]]]) -> tuple[list[Word], list[Segment]]:
-        """The pieces' words joined, without fillers and repeats, and a segment per piece with words left. The
-        cleanup sees the whole transcript, so it also works across cuts; a kept word keeps its times and its piece."""
+    def _clean(self, owned: list[tuple[tuple[int, int], list[Word]]], model: Model) -> tuple[list[Word], list[Segment]]:
+        """The pieces' words joined, without fillers and repeats for a model with the English cleanup, and a segment
+        per piece with words left. The cleanup sees the whole transcript, so it also works across cuts; a kept word
+        keeps its times and its piece."""
         raw = [(piece, w) for piece, kept in owned for w in kept]
         s = self._settings
-        left = cleanup.clean([w.text for _, w in raw], s.fillers, s.repeat_min, s.keep_doubles)
+        texts = [w.text for _, w in raw]
+        if model.english_cleanup:
+            left = cleanup.clean(texts, s.fillers, s.repeat_min, s.keep_doubles)
+        else:
+            left = list(enumerate(texts))
         words: list[Word] = []
         by_piece: dict[tuple[int, int], list[str]] = {}
         for i, text in left:
@@ -125,20 +126,42 @@ class Transcriber:
         ]
         return words, segments
 
-    async def _piece(self, wav: bytes, number: int, count: int, piece: tuple[int, int]) -> list[Word]:
-        """A piece's words; after a failure, the server is restarted and the piece sent once more."""
+    async def _piece(
+        self, wav: bytes, model: Model, language: str | None, number: int, count: int, piece: tuple[int, int]
+    ) -> Heard:
+        """What the engine hears in a piece; after a failure, the engine is restarted and the piece sent once more."""
         try:
-            return [w for w in await self._server.transcribe(wav) if w.text]
+            return await self._server.transcribe(wav, model, language)
         except ServerError as first:
-            log.warning("piece %d of %d failed, restarting parakeet-server and redoing it: %s", number, count, first)
+            log.warning("piece %d of %d failed, restarting the engine and redoing it: %s", number, count, first)
         await self._server.stop()
         try:
-            return [w for w in await self._server.transcribe(wav) if w.text]
+            return await self._server.transcribe(wav, model, language)
         except ServerError as second:
             where = f"{seconds(piece[0]):.1f}-{seconds(piece[1]):.1f} s"
             raise TranscriptionFailed(
                 f"transcription failed: piece {number} of {count} ({where}) failed twice; last error: {second}"
             ) from None
+
+
+def piece_words(heard: Heard, model: Model, piece: tuple[int, int]) -> list[Word]:
+    """The words heard in a piece's request, with times from the request's start. The words of a model that does not
+    time them are those of its text, each spanning the whole piece (sent without context, so it starts with it)."""
+    if model.word_times:
+        return [w for w in heard.words if w.text]
+    return [Word(text, 0.0, seconds(piece[1] - piece[0])) for text in text_words(heard.text)]
+
+
+def text_words(text: str) -> list[str]:
+    """The words of a text, split at white space; punctuation standing alone (some models write "word , word")
+    joins the word before it."""
+    found: list[str] = []
+    for token in text.split():
+        if found and not any(c.isalnum() for c in token):
+            found[-1] += token
+        else:
+            found.append(token)
+    return found
 
 
 def resend(samples: np.ndarray, start: int, end: int, piece: tuple[int, int]) -> np.ndarray:

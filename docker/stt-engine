@@ -1,0 +1,3 @@
+#!/bin/sh
+# The speech engine the gateway starts, one process per loaded model: python -m stt_gateway.engine (see there).
+exec python -m stt_gateway.engine "$@"

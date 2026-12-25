@@ -8,31 +8,72 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class Model:
+    """A speech model the gateway serves."""
+
+    # The name in a request's `model` field and in the model list.
+    id: str
+    # Its GGUF file in the model directory.
+    file: str
+    # The languages it transcribes (ISO 639-1 codes, as in a request's `language` field); the first is the one
+    # used when a request names none.
+    languages: tuple[str, ...]
+    # Whether the engine is told the language: the model takes it as a prompt and writes that language. A model
+    # without one hears the language itself, and a request may only name one of `languages`.
+    language_hint: bool
+    # Whether the transcript is cleaned with the English lists of fillers and doubles below.
+    english_cleanup: bool
+    # Whether the model times its words. The pieces for one that does not are sent without context and its words
+    # take the times of their piece: a request cannot ask it for word timestamps.
+    word_times: bool = True
+
+
+# The models in the image; the first is used when a request names none.
+MODELS = (
+    Model("parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v2.gguf", ("en",), language_hint=False, english_cleanup=True),
+    Model(
+        "canary-1b-flash",
+        "canary-1b-flash.gguf",
+        ("de", "en", "es", "fr"),
+        language_hint=True,
+        english_cleanup=False,
+        word_times=False,
+    ),
+    Model("gigaam-v3-e2e-rnnt", "gigaam-v3-e2e-rnnt.gguf", ("ru",), language_hint=False, english_cleanup=False),
+)
+
+# The names of the languages, as OpenAI's verbose_json gives them.
+LANGUAGE_NAMES = {"de": "german", "en": "english", "es": "spanish", "fr": "french", "ru": "russian"}
+
+
+@dataclass(frozen=True)
 class Settings:
     # Address the gateway listens on.
     host: str = "0.0.0.0"
     port: int = 8000
-    # parakeet-server: the program the gateway starts, the model it loads, the local port it listens on
-    # (127.0.0.1 only) and its CPU threads (0 = its own default).
-    parakeet_server: str = "parakeet-server"
-    model_path: str = "/opt/models/parakeet-tdt-0.6b-v2.gguf"
-    parakeet_port: int = 8081
-    parakeet_threads: int = 0
+    # The speech engine: the program the gateway starts for the model in use, the directory of the model files,
+    # the local port the engine listens on (127.0.0.1 only) and its CPU threads (0 = its own default).
+    engine: str = "stt-engine"
+    model_dir: str = "/opt/models"
+    engine_port: int = 8081
+    engine_threads: int = 0
+    # The speech models served; the first is the default.
+    models: tuple[Model, ...] = MODELS
     # Silero VAD model (ONNX) used to find the pauses.
     vad_model_path: str = "/opt/models/silero_vad.onnx"
     # ffmpeg, which decodes every upload.
     ffmpeg: str = "ffmpeg"
-    # parakeet-server is stopped after this many seconds without a request.
+    # The engine is stopped after this many seconds without a request.
     idle_timeout: float = 600.0
     # Pieces, in seconds: preferred length, longest, shortest; real audio sent on each side of a piece.
-    # parakeet-server's memory grows with the longest request (piece_max + 2 x piece_context).
+    # The engine's memory grows with the longest request (piece_max + 2 x piece_context; see server.longest_request).
     piece_target: float = 12.0
     piece_max: float = 15.0
     piece_min: float = 5.0
     piece_context: float = 2.0
-    # Transcript cleanup, diktat's English lists: filler sounds removed from the transcript (also when held
-    # longer, "ummm" for "um"); a word said this many times in a row is written once, except that a double of a
-    # word in keep_doubles is correct speech ("he had had enough") and needs three.
+    # Transcript cleanup of the models with english_cleanup, diktat's English lists: filler sounds removed from the
+    # transcript (also when held longer, "ummm" for "um"); a word said this many times in a row is written once,
+    # except that a double of a word in keep_doubles is correct speech ("he had had enough") and needs three.
     fillers: tuple[str, ...] = (
         # sounds that are a word in no language
         *("uh", "uhm", "umm", "ehh", "ehm", "erm", "ahm", "ähm", "öhm", "hm", "mhm", "mmm", "хм", "ммм"),
@@ -45,25 +86,42 @@ class Settings:
     max_audio: float = 7200.0
     # Retry-After of the 429 answer sent while another request is being transcribed, in seconds.
     retry_after: int = 5
-    # Longest wait for parakeet-server to start, and for one piece to be transcribed, in seconds.
+    # Longest wait for the engine to start (and load its model), and for one piece to be transcribed, in seconds.
     start_timeout: float = 120.0
     piece_timeout: float = 120.0
+
+    def model(self, name: str) -> Model | None:
+        """The served model of that name; the default for an empty name."""
+        if not name:
+            return self.models[0]
+        return next((m for m in self.models if m.id == name), None)
 
 
 ENVIRONMENT = (
     "host",
     "port",
-    "parakeet_server",
-    "model_path",
-    "parakeet_port",
-    "parakeet_threads",
+    "engine",
+    "model_dir",
+    "engine_port",
+    "engine_threads",
     "vad_model_path",
     "ffmpeg",
 )
 
+# Variables of earlier versions, refused so that a deployment setting them does not silently lose them.
+REPLACED = {
+    "MODEL_PATH": "MODEL_DIR (the directory of all model files)",
+    "PARAKEET_SERVER": "ENGINE",
+    "PARAKEET_PORT": "ENGINE_PORT",
+    "PARAKEET_THREADS": "ENGINE_THREADS",
+}
+
 
 def load(env: Mapping[str, str] = os.environ) -> Settings:
     """Settings with the deployment values from `env`; a variable that is unset or empty keeps its default."""
+    for old, new in REPLACED.items():
+        if env.get(old, "").strip():
+            raise ValueError(f"{old} is no longer read; use {new}")
     values = {}
     for name in ENVIRONMENT:
         raw = env.get(name.upper(), "").strip()

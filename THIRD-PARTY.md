@@ -7,15 +7,33 @@ The Python packages of `requirements.txt` carry their licences in the image's vi
 
 ## Models
 
+The speech models are GGUF files converted from the original checkpoints and quantized by the transcribe.cpp project
+(https://huggingface.co/handy-computer): the conversion renames and re-lays-out the tensors, and the quantization
+stores them at reduced numeric precision; the weights were not retrained or fine-tuned. stt-gateway uses the files as
+published and does not change them. Each is in the image under `/opt/models/`, named after the model.
+
 ### parakeet-tdt-0.6b-v2
 
 parakeet-tdt-0.6b-v2 by NVIDIA, https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2, CC-BY-4.0,
-https://creativecommons.org/licenses/by/4.0/; converted to GGUF and quantized (q8_0, q5_k) by the parakeet.cpp
-project, https://huggingface.co/mudler/parakeet-cpp-gguf.
+https://creativecommons.org/licenses/by/4.0/. The file is `parakeet-tdt-0.6b-v2-Q8_0.gguf` of
+https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v2-gguf at revision
+`58239cf6d0ecb0af921e7936c1e5e0a8dba91dbb`, as `/opt/models/parakeet-tdt-0.6b-v2.gguf`.
 
-The `cpu` image holds `tdt-0.6b-v2-q8_0.gguf` and the `cuda` image `tdt-0.6b-v2-q5_k.gguf` of
-https://huggingface.co/mudler/parakeet-cpp-gguf at revision `07a08a3a405d20c5434b9a1442f6e6cf571f57ad`, as
-`/opt/models/parakeet-tdt-0.6b-v2.gguf`. The files are used as published; stt-gateway does not change them.
+### canary-1b-flash
+
+canary-1b-flash by NVIDIA, https://huggingface.co/nvidia/canary-1b-flash, CC-BY-4.0,
+https://creativecommons.org/licenses/by/4.0/. The file is `canary-1b-flash-Q4_K_M.gguf` (4-bit K-quants) of
+https://huggingface.co/handy-computer/canary-1b-flash-gguf at revision `c1a2a0729e7fe5c0ac99b5919fe274930b1b0793`,
+as `/opt/models/canary-1b-flash.gguf`.
+
+### GigaAM-v3 e2e RNN-T
+
+GigaAM-v3 (the e2e RNN-T variant) by ai-sage (Salute Devices), https://huggingface.co/ai-sage/GigaAM-v3, MIT licence
+(text below). The file is `gigaam-v3-e2e-rnnt-Q8_0.gguf` of
+https://huggingface.co/handy-computer/gigaam-v3-e2e-rnnt-gguf at revision `3efd5b39882ceadca5570a8fb9fa1a2c801d6d6d`,
+as `/opt/models/gigaam-v3-e2e-rnnt.gguf`.
+
+    Copyright (c) 2026 Giga
 
 ### Silero VAD
 
@@ -24,55 +42,43 @@ https://huggingface.co/mudler/parakeet-cpp-gguf at revision `07a08a3a405d20c5434
 
     Copyright (c) 2020-present Silero Team
 
+## Test speech
+
+The smoke test clips in `.github/scripts/speech/` are in the repository only, not in the images. They are LibriVox
+recordings (public domain) taken from LibriSpeech (https://www.openslr.org/12, CC-BY-4.0), Multilingual LibriSpeech
+(https://www.openslr.org/94, CC-BY-4.0) and Russian LibriSpeech (https://www.openslr.org/96, public domain in the
+USA); see the README there for each clip.
+
 ## Programs
 
-### parakeet.cpp
+### transcribe.cpp
 
-`parakeet-server`, built from https://github.com/mudler/parakeet.cpp at commit
-`01abde80dd018570f7590bf59fcb46a495e8c0c2`. It includes the code below. MIT licence (text below):
+The speech engine's library (`/opt/transcribe/lib/`: `libtranscribe.so`, the ggml libraries and their CPU and CUDA
+backend modules) and its Python binding (`/opt/transcribe/python/transcribe_cpp`), built from
+https://github.com/handy-computer/transcribe.cpp at commit `fcdf11ce393741db1bf7a84c9d3b6d74c6684866` (release
+0.6.0) by [`docker/build-transcribe.sh`](docker/build-transcribe.sh). MIT licence (text below):
 
-    Copyright (c) 2026 the parakeet.cpp authors
+    Copyright (c) 2026 The transcribe.cpp authors
 
-Its Unicode property tables are generated from the Unicode Character Database 16.0.0, under the Unicode License V3
-(text below).
+Its Unicode codepoint tables, taken from llama.cpp (MIT), are generated from the Unicode Character Database, under
+the Unicode License V3 (text below).
+
+It vendors and compiles in the components below. Their licence texts are also in each image under
+`/usr/share/doc/stt-gateway/transcribe.cpp/` (transcribe.cpp's `LICENSE` and `THIRD-PARTY-LICENSES.md`).
 
 ### ggml
 
-https://github.com/ggml-org/ggml at commit `e705c5fed490514458bdd2eaddc43bd098fcce9b` (a submodule of parakeet.cpp),
-compiled into `parakeet-server`. MIT licence (text below):
+https://github.com/ggml-org/ggml at commit `2ca32666e16586ff4e8008b8c92f2e534b8e4f51` with transcribe.cpp's patches,
+as vendored in transcribe.cpp. MIT licence (text below):
 
     Copyright (c) 2023-2026 The ggml authors
 
-### cpp-httplib
+### miniz
 
-`httplib.h` 0.18.3 (https://github.com/yhirose/cpp-httplib), as included in parakeet.cpp's server, compiled into
-`parakeet-server`. MIT licence (text below):
+miniz 3.1.1 (https://github.com/richgel999/miniz), as vendored in transcribe.cpp. MIT licence (text below):
 
-    Copyright (c) 2024 Yuji Hirose. All rights reserved.
-    Copyright (c) 2017 yhirose
-
-### dr_wav
-
-`dr_wav.h` 0.14.6 by David Reid (https://github.com/mackron/dr_libs), as included in parakeet.cpp, compiled into
-`parakeet-server`. Its author offers it as public domain (Unlicense) or under MIT No Attribution; it is used here
-under MIT No Attribution:
-
-    Copyright 2023 David Reid
-
-    Permission is hereby granted, free of charge, to any person obtaining a copy of
-    this software and associated documentation files (the "Software"), to deal in
-    the Software without restriction, including without limitation the rights to
-    use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
-    of the Software, and to permit persons to whom the Software is furnished to do
-    so.
-
-    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-    SOFTWARE.
+    Copyright 2013-2014 RAD Game Tools and Valve Software
+    Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
 
 ### FFmpeg
 
@@ -88,7 +94,7 @@ only zlib and libspeex, from the image's Ubuntu packages `zlib1g` and `libspeex1
 ### NVIDIA CUDA (`cuda` image only)
 
 The `cuda` image is built on NVIDIA's `nvidia/cuda:12.9.2-runtime-ubuntu24.04` image and contains NVIDIA CUDA
-components (among them the CUDA runtime and cuBLAS libraries that `parakeet-server` uses). They are licensed under
+components (among them the CUDA runtime and cuBLAS libraries that the speech engine uses). They are licensed under
 the NVIDIA Deep Learning Container License
 (https://developer.download.nvidia.com/licenses/NVIDIA_Deep_Learning_Container_License.pdf) and the NVIDIA CUDA
 Toolkit End User License Agreement (https://docs.nvidia.com/cuda/eula/index.html). By pulling or using the `cuda`
@@ -98,7 +104,7 @@ image you accept those terms. The `cpu` image contains no NVIDIA software.
 
 ### MIT licence
 
-For Silero VAD, parakeet.cpp, ggml and cpp-httplib, each with its copyright notice above:
+For GigaAM-v3, Silero VAD, transcribe.cpp, ggml and miniz, each with its copyright notice above:
 
     Permission is hereby granted, free of charge, to any person obtaining a copy
     of this software and associated documentation files (the "Software"), to deal
