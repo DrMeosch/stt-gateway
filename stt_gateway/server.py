@@ -95,6 +95,8 @@ class EngineServer:
         args = [s.engine, "--model", path, "--host", "127.0.0.1", "--port", str(s.engine_port)]
         if s.engine_threads:
             args += ["--threads", str(s.engine_threads)]
+        if words := s.words_for(model):
+            args.append("--words=" + "\n".join(words))
         log.info("starting the engine for %s", model.id)
         began = time.monotonic()
         try:

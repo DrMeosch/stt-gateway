@@ -6,7 +6,7 @@ sample value (`w<peak>`), with its start and end in seconds from the start of th
 a piece boundary is heard, shortened, by both pieces, as a real model would.
 
 The directory in FAKE_ENGINE_DIR records what happens and steers failures:
-- events.jsonl: one line per start ({"event": "start", "pid": ..., "model": ...}), per exit after SIGTERM
+- events.jsonl: one line per start ({"event": "start", "pid": ..., "model": ..., "words": ...}), per exit after SIGTERM
   ({"event": "exit", "pid": ...}) and per transcription request
   ({"event": "request", "samples": ..., "rate": ..., "fields": {...}}); a request whose upload is named
   warm-up.wav, the gateway's warm-up, is recorded as {"event": "warm_up", ...} instead.
@@ -173,12 +173,13 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--words")
     parser.add_argument("--identify", type=int)
     args = parser.parse_args()
     if args.identify:
         identify(args.model, args.identify)
         return
-    record({"event": "start", "pid": os.getpid(), "model": args.model, "threads": args.threads})
+    record({"event": "start", "pid": os.getpid(), "model": args.model, "threads": args.threads, "words": args.words})
     if control().get("fail_start"):
         sys.exit(1)
     time.sleep(control().get("load_delay", 0))

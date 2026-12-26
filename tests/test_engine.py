@@ -81,6 +81,30 @@ def test_the_language_is_named_for_each_stretch_on_the_cpu(monkeypatch, capsys):
     assert heard == [1000, 1000, 500]
 
 
+def test_every_request_gives_the_model_the_custom_words(monkeypatch):
+    runs = []
+
+    class Session:
+        def run(self, pcm, **options):
+            runs.append(options)
+            return SimpleNamespace(text="", words=[], tokens=[])
+
+    class Model:
+        backend, device = "cpu", SimpleNamespace(name="CPU", description="")
+
+        def __init__(self, path):
+            pass
+
+        def session(self, n_threads):
+            return Session()
+
+    monkeypatch.setitem(sys.modules, "transcribe_cpp", SimpleNamespace(Model=Model))
+    loaded = engine.Engine("model.gguf", 0, ["-a b", "cab"])
+    for _ in range(2):
+        loaded.transcribe(np.zeros(160, dtype=np.float32), None)
+    assert [run["vocabulary"] for run in runs] == [["-a b", "cab"]] * 2
+
+
 def stereo_wav(frames: int) -> bytes:
     out = io.BytesIO()
     with wave.open(out, "wb") as w:

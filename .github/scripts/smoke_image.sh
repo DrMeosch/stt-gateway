@@ -5,14 +5,15 @@
 # they need, and transcribes 3 s of generated audio, and one short public-domain speech clip per language (English,
 # German, Russian; .github/scripts/speech/), with every model the gateway lists that takes the language, through the
 # real engine and models; the model auto also has to find the language of each clip itself. The CI hosts have no GPU,
-# so the CUDA image is checked on the CPU it falls back to.
+# so the CUDA image is checked on the CPU it falls back to. The gateway has custom words, which must reach the English
+# model and no other.
 # The container is removed at the end, also when the test fails.
 set -euo pipefail
 image=$1 name=$2
 clips=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/speech
 
 trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
-docker run -d --name "$name" "$image"
+docker run -d --name "$name" -e CUSTOM_WORDS='Grafana, Visual Studio Code' "$image"
 healthy=
 for _ in $(seq 60); do
   if docker exec "$name" python -c \
@@ -90,3 +91,9 @@ assert done_models == set(models), ("models that transcribed no clip", set(model
 assert done_clips == set(clips), ("clips that no model transcribed", set(clips) - done_clips)
 '
 docker logs "$name" 2>&1 | tail -n 40
+# transcribe.cpp warns about words the model cannot write, and about words given to a model that takes none.
+if docker logs "$name" 2>&1 | grep vocabulary; then
+  echo "the speech engine ignored custom words" >&2
+  exit 1
+fi
+docker logs "$name" 2>&1 | grep 'custom words for parakeet-tdt-0.6b-v2: 2'
