@@ -66,8 +66,9 @@ model for that one.
 - With speech at only 4 to 6 places, Spanish from Spain can be refused as Catalan or Galician: in 34 of 420
   combinations of 4 places out of the 6 European Spanish shows measured this way, in 5 of 168 with 6 places, and in
   none with 8.
-- Where no speech is found, the recording is handled as English. So is one in which the places hold less than 1 s of
-  speech together, and less than a tenth of its length: voice detection hears such moments in music. In a
+- Where no speech is found, the recording is handled as English. A place with less than 3 s of
+  speech, and less than a tenth of the recording's length, counts as having none: voice detection hears such moments
+  in music. So a recording whose speech is only such moments is handled as English too. In a
   recording of over 20 minutes in which speech is rare, the places searched can miss it.
 - One recording gets one language: a part in another language is transcribed as if it were in the main one.
 - The language model runs on the CPU, in a process of its own that ends when it has answered. It takes no GPU memory,

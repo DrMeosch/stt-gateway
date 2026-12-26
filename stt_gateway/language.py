@@ -22,9 +22,9 @@ WINDOW = 30 * RATE  # samples searched for speech at a time
 # PLACES * TRIES * WINDOW (20 minutes) can be missed; search on while nothing is found if that ever matters.
 TRIES = 5
 ENOUGH = 5 * RATE  # samples of speech in a place that end the search in its section
-# Voice detection hears a moment of speech in some music. Less speech than this in all places together, and than a
-# tenth of the recording (a short one may be a single word), is no speech.
-LEAST = RATE
+# Voice detection hears moments of speech in some music, and over a long recording they add up. A place with less speech
+# than this, and than a tenth of the recording (a short one may be a single word), has none.
+LEAST = 3 * RATE
 
 # Languages the model takes a neighbour's speech for: each counts as that neighbour.
 RELATIVES = {"be": "ru", "lb": "de", "yi": "de", "sco": "en"}
@@ -43,15 +43,14 @@ OTHERS = ("uk", "pt")
 
 def places(samples: np.ndarray, vad: Vad) -> list[tuple[int, int]]:
     """Where to listen: (start, samples of speech) of places of PLACE samples with speech in them, at most one per
-    section; the only place of a recording shorter than that is all of it. Empty when no speech is found, or only a
-    moment of it (LEAST)."""
+    section; the only place of a recording shorter than that is all of it. Empty when no place has more speech than a
+    moment (LEAST)."""
     total = len(samples)
     count = min(max(total // PLACE, 1), PLACES)
     edges = [total * i // count for i in range(count + 1)]
     found = [_place(samples, edges[i], edges[i + 1], vad) for i in range(count)]
-    if sum(speech for _, speech in found) < min(LEAST, total // 10):
-        return []
-    return [place for place in found if place[1]]
+    least = min(LEAST, total // 10)
+    return [place for place in found if place[1] and place[1] >= least]
 
 
 def _place(samples: np.ndarray, begin: int, end: int, vad: Vad) -> tuple[int, int]:

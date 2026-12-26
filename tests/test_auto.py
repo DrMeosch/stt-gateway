@@ -106,6 +106,15 @@ async def test_music_taken_for_a_moment_of_speech_is_no_speech(gateway_factory):
     assert g.events("identify") == []
 
 
+async def test_moments_of_speech_all_through_long_music_are_no_speech(gateway_factory):
+    g = gateway_factory(models=MODELS)
+    g.steer(languages={"w2000": {"la": 1.0}})
+    # as the voice detection hears a full overture: up to 2.2 s here and there, over 3 s in all
+    r = await g.transcribe(talk(*[(60, 0), (2.2, 2000)] * 8), model=AUTO, response_format="verbose_json")
+    assert (r.status_code, r.json()["language"]) == (200, "english")
+    assert g.events("identify") == []
+
+
 async def test_music_and_an_opening_in_another_language_do_not_decide(gateway_factory):
     g = gateway_factory(models=MODELS)
     g.steer(languages={"w2000": {"de": 1.0}})
