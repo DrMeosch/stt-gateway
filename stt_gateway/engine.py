@@ -9,8 +9,9 @@ memory the model held, GPU memory included.
 transcribe.cpp runs the model on the first GPU it can use (CUDA, in the CUDA image) and on the CPU when there is
 none: the image's CUDA module reports no device where no GPU or no NVIDIA driver is found.
 
-The environment variable CUSTOM_WORDS holds, one per line, words the model prefers in every request when it hears something similar. The model must take
-such a list (Parakeet does), and no word may hold a control token such as <blank>: transcribe.cpp refuses the request.
+The environment variable CUSTOM_WORDS holds, one per line, words the model prefers in every request when it hears
+something similar. The model must take such a list (Parakeet does), and no word may hold a control token such as
+<blank>: transcribe.cpp refuses the request.
 
     python -m stt_gateway.engine --model FILE --identify N [--threads N]
 

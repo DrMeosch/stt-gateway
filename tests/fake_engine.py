@@ -6,8 +6,8 @@ sample value (`w<peak>`), with its start and end in seconds from the start of th
 a piece boundary is heard, shortened, by both pieces, as a real model would.
 
 The directory in FAKE_ENGINE_DIR records what happens and steers failures:
-- events.jsonl: one line per start ({"event": "start", "pid": ..., "model": ..., "words": ..., "argv": ...}), per exit after SIGTERM
-  ({"event": "exit", "pid": ...}) and per transcription request
+- events.jsonl: one line per start ({"event": "start", "pid": ..., "model": ..., "words": ..., "argv": ...}),
+  per exit after SIGTERM ({"event": "exit", "pid": ...}) and per transcription request
   ({"event": "request", "samples": ..., "rate": ..., "fields": {...}}); a request whose upload is named
   warm-up.wav, the gateway's warm-up, is recorded as {"event": "warm_up", ...} instead.
 - control.json (optional): {"fail_start": true} exits at start; {"fail": {"<n>": "<how>"}} fails the n-th
@@ -155,7 +155,15 @@ def identify(model: str, length: int) -> None:
     peaks = [f"w{np.abs(samples[i : i + length].astype(np.int32)).max()}" for i in range(0, len(samples), length)]
     cuda = os.environ.get("CUDA_VISIBLE_DEVICES")
     n = record(
-        {"event": "identify", "model": model, "samples": len(samples), "peaks": peaks, "cuda": cuda, "pid": os.getpid(), "words": os.environ.get("CUSTOM_WORDS")}
+        {
+            "event": "identify",
+            "model": model,
+            "samples": len(samples),
+            "peaks": peaks,
+            "cuda": cuda,
+            "pid": os.getpid(),
+            "words": os.environ.get("CUSTOM_WORDS"),
+        }
     )
     steer = control()
     how = steer.get("fail_identify", {}).get(str(n))
@@ -179,7 +187,14 @@ def main() -> None:
         identify(args.model, args.identify)
         return
     record(
-        {"event": "start", "pid": os.getpid(), "model": args.model, "threads": args.threads, "words": os.environ.get("CUSTOM_WORDS"), "argv": sys.argv[1:]}
+        {
+            "event": "start",
+            "pid": os.getpid(),
+            "model": args.model,
+            "threads": args.threads,
+            "words": os.environ.get("CUSTOM_WORDS"),
+            "argv": sys.argv[1:],
+        }
     )
     if control().get("fail_start"):
         sys.exit(1)
