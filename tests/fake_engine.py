@@ -16,6 +16,11 @@ The directory in FAKE_ENGINE_DIR records what happens and steers failures:
   "no_words" answers without word timestamps, "silent" answers without any words); {"delay": <seconds>} delays
   every answer; {"say": {"w<peak>": "<text>"}} hears those words as the given text instead;
   {"load_delay": <seconds>} delays the start of answering (the model loading).
+
+With --identify it stands in for the language model: each N samples of the WAV on stdin are in the language that
+control.json gives for their peak, {"languages": {"w<peak>": {"<code>": <probability>}}}, or else in English. It records
+{"event": "identify", "peaks": [...], ...}; {"fail_identify": {"<n>": "<how>"}} fails the n-th time (how: "crash"
+exits, "hang" never answers, "garbage" writes no JSON).
 """
 
 from __future__ import annotations
@@ -144,13 +149,35 @@ class Handler(BaseHTTPRequestHandler):
         )
 
 
+def identify(model: str, length: int) -> None:
+    with wave.open(io.BytesIO(sys.stdin.buffer.read())) as w:
+        samples = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+    peaks = [f"w{np.abs(samples[i : i + length].astype(np.int32)).max()}" for i in range(0, len(samples), length)]
+    cuda = os.environ.get("CUDA_VISIBLE_DEVICES")
+    n = record(
+        {"event": "identify", "model": model, "samples": len(samples), "peaks": peaks, "cuda": cuda, "pid": os.getpid()}
+    )
+    steer = control()
+    how = steer.get("fail_identify", {}).get(str(n))
+    if how == "crash":
+        sys.exit(3)
+    if how == "hang":
+        time.sleep(3600)
+    known = steer.get("languages", {})
+    print("garbage" if how == "garbage" else json.dumps([known.get(peak, {"en": 1.0}) for peak in peaks]))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--identify", type=int)
     args = parser.parse_args()
+    if args.identify:
+        identify(args.model, args.identify)
+        return
     record({"event": "start", "pid": os.getpid(), "model": args.model, "threads": args.threads})
     if control().get("fail_start"):
         sys.exit(1)

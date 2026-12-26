@@ -39,7 +39,8 @@ def test_a_setting_no_longer_read_is_refused_with_its_replacement(old):
 def test_the_served_models_fit_together():
     models = config.Settings().models
     assert len({m.id for m in models}) == len(models)
-    assert len({m.file for m in models}) == len(models)
+    assert len({m.file for m in models} | {config.Settings().language_model}) == len(models) + 1
+    assert config.AUTO not in {m.id for m in models}
     for m in models:
         assert m.languages
         assert len(set(m.languages)) == len(m.languages)
@@ -55,6 +56,17 @@ def test_a_model_is_found_by_its_name_and_the_first_is_the_default():
     for m in s.models:
         assert s.model(m.id) is m
     assert s.model("whisper-1") is None
+
+
+def test_a_language_gets_the_first_model_that_transcribes_it():
+    s = config.Settings()
+    for m in s.models:
+        for language in m.languages:
+            chosen = s.model_for(language)
+            assert language in chosen.languages
+            assert s.models.index(chosen) <= s.models.index(m)
+    assert s.model_for("en") is s.models[0]
+    assert s.model_for("xx") is None
 
 
 def test_a_bad_deployment_value_is_refused_by_name():

@@ -1,6 +1,6 @@
 [project]
 name = "stt-gateway"
-version = "0.2.0"
+version = "0.3.0"
 description = "OpenAI-compatible speech-to-text gateway that splits long audio at pauses for local speech models"
 requires-python = ">=3.12"
 license = "MIT"

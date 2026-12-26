@@ -8,6 +8,7 @@ import wave
 import numpy as np
 import pytest
 
+from stt_gateway.config import AUTO
 from stt_gateway.server import RESEND_SHIFT
 
 from .conftest import s, speech
@@ -414,7 +415,7 @@ async def test_model_list_has_every_served_model(gateway_factory):
     assert r.status_code == 200
     body = r.json()
     assert body["object"] == "list"
-    assert [model["id"] for model in body["data"]] == [m.id for m in g.settings.models]
+    assert [model["id"] for model in body["data"]] == [*(m.id for m in g.settings.models), AUTO]
     for model in body["data"]:
         assert set(model) == {"id", "object", "created", "owned_by"}
         assert model["object"] == "model"

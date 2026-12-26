@@ -5,20 +5,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 
-from . import audio, cleanup, pieces
+from . import audio, cleanup, language, pieces
 from .audio import RATE
 from .config import Model, Settings
+from .language import Vad
 from .pieces import Word
 from .server import RESEND_SHIFT, EngineServer, Heard, ServerError, context, longest_request
 
 log = logging.getLogger("stt_gateway.transcribe")
-
-Vad = Callable[[np.ndarray], list[tuple[int, int]]]
 
 
 class TranscriptionFailed(Exception):
@@ -57,6 +55,35 @@ class Transcriber:
             max=round(settings.piece_max * RATE),
             min=round(settings.piece_min * RATE),
         )
+
+    async def language(self, samples: np.ndarray) -> str | None:
+        """The language spoken in 16 kHz `samples` (the language model's code), or None when no speech is found."""
+        began = time.monotonic()
+        found = await asyncio.to_thread(language.places, samples, self._vad)
+        if not found:
+            log.info("no speech found to hear the language in, after %.1f s", time.monotonic() - began)
+            return None
+        heard = np.concatenate([samples[start : start + language.PLACE] for start, _ in found])
+        if len(heard) < RATE:  # the language model takes no less than half a second
+            heard = np.pad(heard, (0, RATE - len(heard)))
+        wav = audio.wav(heard)
+        try:
+            places = await self._server.identify(wav, language.PLACE)
+        except ServerError as first:
+            log.warning("naming the language failed, trying once more: %s", first)
+            try:
+                places = await self._server.identify(wav, language.PLACE)
+            except ServerError as second:
+                raise TranscriptionFailed(f"the language could not be heard, twice; last error: {second}") from None
+        code, share = language.decide(places, [speech for _, speech in found], self._settings.languages)
+        log.info(
+            "heard the language %s (%.0f%%) at %d places in %.1f s",
+            code,
+            100 * share,
+            len(found),
+            time.monotonic() - began,
+        )
+        return code
 
     async def __call__(self, samples: np.ndarray, model: Model, language: str | None) -> Transcript:
         """The transcript of 16 kHz `samples` heard by `model`, which is told `language` unless it is None."""

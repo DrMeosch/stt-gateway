@@ -36,6 +36,11 @@ ADD --checksum=sha256:ba671f83391f22e81bb62b5d3a941d38afef7c14e56cbf24fbb455ca7d
 ADD --checksum=sha256:78d63b47723b7f8d78c6113a6ef983b5a86e2a86f6c273e1f5cb6967b1c4467a \
     https://huggingface.co/handy-computer/gigaam-v3-e2e-rnnt-gguf/resolve/3efd5b39882ceadca5570a8fb9fa1a2c801d6d6d/gigaam-v3-e2e-rnnt-Q8_0.gguf \
     /gigaam-v3-e2e-rnnt.gguf
+# The language of a recording, for the model name "auto": SpeechBrain lang-id-voxlingua107-ecapa (Apache-2.0), 8-bit
+# (Q8_0).
+ADD --checksum=sha256:063e6cb0af3d53085fc7d68356dfde5ecee2ffa7bc79855f7e4ff930081bfe3a \
+    https://huggingface.co/handy-computer/lang-id-voxlingua107-ecapa-gguf/resolve/e59f0f3847e77723b7d58447ef9456fa0c7e9436/lang-id-voxlingua107-ecapa-Q8_0.gguf \
+    /lang-id-voxlingua107-ecapa.gguf
 
 # ffmpeg from the FFmpeg release tarball (signed by the FFmpeg release key), decoding audio only, under the LGPL 2.1
 # or later: see docker/build-ffmpeg.sh. Built on the Ubuntu of both images, so it runs on either.

@@ -193,6 +193,38 @@ class EngineServer:
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             raise ServerError(f"the engine answered without text and words: {response.text[:300]}") from None
 
+    async def identify(self, wav: bytes, length: int) -> list[dict[str, float]]:
+        """The probability of each language in each `length` samples of the WAV file `wav`, heard by the language
+        model in an engine process of its own. It runs on the CPU and exits when done, so the speech model stays
+        loaded beside it and the GPU has room for that one alone."""
+        s = self._settings
+        args = [s.engine, "--model", os.path.join(s.model_dir, s.language_model), "--identify", str(length)]
+        if s.engine_threads:
+            args += ["--threads", str(s.engine_threads)]
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *args,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                env={**os.environ, "CUDA_VISIBLE_DEVICES": ""},
+            )
+        except OSError as e:
+            raise ServerError(f"the engine could not be started: {e}") from None
+        try:
+            out, _ = await asyncio.wait_for(process.communicate(wav), s.piece_timeout)
+        except TimeoutError:
+            raise NoAnswer(f"the engine did not name the language within {s.piece_timeout:g} s") from None
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+        if process.returncode != 0:
+            raise ServerError(f"the engine exited with code {process.returncode} while naming the language")
+        try:
+            return [{str(code): float(p) for code, p in place.items()} for place in json.loads(out)]
+        except (ValueError, TypeError, AttributeError):
+            raise ServerError(f"the engine named no languages: {out[:300]!r}") from None
+
     async def busy(self) -> None:
         """A request began: the engine must not be stopped for being idle. Waits for a stop already under way."""
         task, self._idle_stop = self._idle_stop, None
