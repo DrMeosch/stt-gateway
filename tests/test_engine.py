@@ -82,7 +82,7 @@ def test_the_language_is_named_for_each_stretch_on_the_cpu(monkeypatch, capsys):
 
 
 def test_every_request_gives_the_model_the_custom_words(monkeypatch):
-    runs = []
+    runs, engines = [], []
 
     class Session:
         def run(self, pcm, **options):
@@ -99,7 +99,12 @@ def test_every_request_gives_the_model_the_custom_words(monkeypatch):
             return Session()
 
     monkeypatch.setitem(sys.modules, "transcribe_cpp", SimpleNamespace(Model=Model))
-    loaded = engine.Engine("model.gguf", 0, ["-a b", "cab"])
+    monkeypatch.setattr(engine, "handler", engines.append)
+    monkeypatch.setattr(engine, "HTTPServer", lambda *_: SimpleNamespace(serve_forever=lambda: None))
+    monkeypatch.setenv("CUSTOM_WORDS", "-a b\ncab")
+    monkeypatch.setattr(sys, "argv", ["engine", "--model", "model.gguf"])
+    engine.main()
+    (loaded,) = engines
     for _ in range(2):
         loaded.transcribe(np.zeros(160, dtype=np.float32), None)
     assert [run["vocabulary"] for run in runs] == [["-a b", "cab"]] * 2

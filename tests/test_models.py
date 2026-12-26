@@ -128,24 +128,29 @@ async def test_a_failed_piece_restarts_the_engine_with_the_same_model(gateway_fa
     assert loaded(g) == [MANY.file, MANY.file]
 
 
-async def test_every_start_gives_the_custom_words_to_the_model_that_takes_them_and_to_no_other(gateway_factory, caplog):
+async def test_every_start_gives_the_custom_words_to_the_model_that_takes_them_and_to_no_other(
+    gateway_factory, caplog, monkeypatch
+):
+    monkeypatch.setenv("CUSTOM_WORDS", "-a b,xyz,cab")
     caplog.set_level("INFO", logger="stt_gateway.app")
     g = gateway_factory(models=(TAKES_WORDS, ONE), custom_words=("-a b", "xyz", "cab"))
     assert "custom words for english: 2" in caplog.text
     assert "custom words left out, english cannot write them: xyz" in caplog.text
     g.steer(fail={"1": "crash"})
     samples, _ = words()
-    for model in (TAKES_WORDS, ONE):
-        assert (await g.transcribe(samples, model=model.id)).status_code == 200
-    assert loaded(g) == [ENGLISH.file, ENGLISH.file, ONE.file]
-    assert [e["words"] for e in g.events("start")] == ["-a b\ncab", "-a b\ncab", None]
+    for model in (TAKES_WORDS.id, ONE.id, "auto"):
+        assert (await g.transcribe(samples, model=model)).status_code == 200
+    assert loaded(g) == [ENGLISH.file, ENGLISH.file, ONE.file, ENGLISH.file]
+    assert [e["words"] for e in g.events("start")] == ["-a b\ncab", "-a b\ncab", "", "-a b\ncab"]
+    assert [e["words"] for e in g.events("identify")] == [""]
+    assert not any(word in arg for e in g.events("start") for arg in e["argv"] for word in g.settings.custom_words)
 
 
 async def test_without_custom_words_the_engine_is_started_as_before(gateway_factory):
     g = gateway_factory(models=(TAKES_WORDS,))
     samples, _ = words()
     assert (await g.transcribe(samples)).status_code == 200
-    assert [e["words"] for e in g.events("start")] == [None]
+    assert [e["words"] for e in g.events("start")] == [""]
 
 
 async def test_the_language_defaults_to_the_models_first_and_is_passed_to_a_model_that_takes_it(gateway_factory):

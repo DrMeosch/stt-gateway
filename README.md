@@ -142,7 +142,8 @@ words kept keep their times.
 ## Custom words
 
 Names and technical words the English model does not know come back as similar-sounding normal words. `CUSTOM_WORDS`
-gives it a list to prefer, words or short phrases separated by commas or line breaks:
+gives it a list to prefer, words or short phrases separated by commas or line breaks (a list copied with its bullets,
+`- word`, works too):
 
 ```sh
 docker run -d --name stt-gateway -p 127.0.0.1:8000:8000 \

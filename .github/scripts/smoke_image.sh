@@ -5,8 +5,8 @@
 # they need, and transcribes 3 s of generated audio, and one short public-domain speech clip per language (English,
 # German, Russian; .github/scripts/speech/), with every model the gateway lists that takes the language, through the
 # real engine and models; the model auto also has to find the language of each clip itself. The CI hosts have no GPU,
-# so the CUDA image is checked on the CPU it falls back to. The gateway has custom words, which must reach the English
-# model and no other.
+# so the CUDA image is checked on the CPU it falls back to. The gateway has custom words: it has to count them for the
+# English model, and transcribe.cpp must log no complaint about them.
 # The container is removed at the end, also when the test fails.
 set -euo pipefail
 image=$1 name=$2

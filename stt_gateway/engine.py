@@ -1,6 +1,6 @@
 """The speech engine: one process that loads one model with transcribe.cpp and transcribes the gateway's pieces.
 
-    python -m stt_gateway.engine --model FILE [--host 127.0.0.1] [--port 8081] [--threads N] [--words WORDS]
+    python -m stt_gateway.engine --model FILE [--host 127.0.0.1] [--port 8081] [--threads N]
 
 The gateway starts it for the model a request asks for and stops it when idle or when another model is asked for.
 A process of its own keeps a crash or a hang of the native code away from the gateway, and its exit frees all the
@@ -9,7 +9,7 @@ memory the model held, GPU memory included.
 transcribe.cpp runs the model on the first GPU it can use (CUDA, in the CUDA image) and on the CPU when there is
 none: the image's CUDA module reports no device where no GPU or no NVIDIA driver is found.
 
-WORDS, one per line, are words the model prefers in every request when it hears something similar. The model must take
+The environment variable CUSTOM_WORDS holds, one per line, words the model prefers in every request when it hears something similar. The model must take
 such a list (Parakeet does), and no word may hold a control token such as <blank>: transcribe.cpp refuses the request.
 
     python -m stt_gateway.engine --model FILE --identify N [--threads N]
@@ -32,6 +32,7 @@ import argparse
 import io
 import json
 import logging
+import os
 import sys
 import time
 import wave
@@ -187,14 +188,13 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8081)
     parser.add_argument("--threads", type=int, default=0)
-    parser.add_argument("--words", default="")
     parser.add_argument("--identify", type=int, metavar="N")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if args.identify:
         json.dump(identify(args.model, args.threads, read_wav(sys.stdin.buffer.read()), args.identify), sys.stdout)
         return
-    engine = Engine(args.model, args.threads, args.words.splitlines())
+    engine = Engine(args.model, args.threads, os.environ.get("CUSTOM_WORDS", "").splitlines())
     HTTPServer((args.host, args.port), handler(engine)).serve_forever()
 
 
