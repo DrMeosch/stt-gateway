@@ -1,10 +1,10 @@
 # stt-gateway
 
-An OpenAI-compatible speech-to-text service for English, German, Russian, French and Spanish. It takes one ordinary upload of any
-length up to 2 hours, cuts it into pieces of about 12 seconds at pauses, and has each piece transcribed by a local
-speech model run by [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), on an NVIDIA GPU or on the
-CPU. It has no authentication of its own: run it behind a proxy or API gateway that authenticates the callers (see
-[Security](#security)).
+An OpenAI-compatible speech-to-text service for English, German, Russian, French and Spanish. It takes one ordinary
+upload of any length up to 2 hours, cuts it into pieces of about 12 seconds at pauses, and has each piece transcribed
+by a local speech model run by [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), on an NVIDIA GPU or
+on the CPU. It has no authentication of its own: run it behind a proxy or API gateway that authenticates the callers
+(see [Security](#security)).
 
 Why the pieces: a speech model's memory grows quickly with the length of what it hears (one 5-minute upload asked
 for 3.57 GB on a 2 GB GPU and took the server down), and Parakeet v2 drops whole stretches of speech in long uploads.

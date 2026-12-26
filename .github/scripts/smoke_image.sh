@@ -4,7 +4,8 @@
 # starts the gateway, waits for /health, checks that the speech engine's libraries and ffmpeg find all the libraries
 # they need, and transcribes 3 s of generated audio, and one short public-domain speech clip per language (English,
 # German, Russian; .github/scripts/speech/), with every model the gateway lists that takes the language, through the
-# real engine and models; the model auto also has to find the language of each clip itself. The CI hosts have no GPU, so the CUDA image is checked on the CPU it falls back to.
+# real engine and models; the model auto also has to find the language of each clip itself. The CI hosts have no GPU,
+# so the CUDA image is checked on the CPU it falls back to.
 # The container is removed at the end, also when the test fails.
 set -euo pipefail
 image=$1 name=$2
