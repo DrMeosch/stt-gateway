@@ -4,7 +4,8 @@
 # starts the gateway, waits for /health, checks that the speech engine's libraries and ffmpeg find all the libraries
 # they need, and transcribes 3 s of generated audio, and one short public-domain speech clip per language (English,
 # German, Russian; .github/scripts/speech/), with every model the gateway lists that takes the language, through the
-# real engine and models. The CI hosts have no GPU, so the CUDA image is checked on the CPU it falls back to.
+# real engine and models; the model auto also has to find the language of each clip itself. The CI hosts have no GPU,
+# so the CUDA image is checked on the CPU it falls back to.
 # The container is removed at the end, also when the test fails.
 set -euo pipefail
 image=$1 name=$2
@@ -78,6 +79,13 @@ for model in models:
         assert heard & expected, (model, clip, "none of", sorted(expected), "in", body["text"])
         done_models.add(model)
         done_clips.add(clip)
+for clip, (language, name, expected) in clips.items():
+    with open("/tmp/" + clip, "rb") as f:
+        r = httpx.post("http://127.0.0.1:8000/v1/audio/transcriptions", files={"file": f},
+                       data={"model": "auto", "response_format": "verbose_json"}, timeout=600)
+    print("auto, not told the language:", clip, r.status_code, r.text)
+    r.raise_for_status()
+    assert r.json()["language"] == name, (clip, r.json()["language"])
 assert done_models == set(models), ("models that transcribed no clip", set(models) - done_models)
 assert done_clips == set(clips), ("clips that no model transcribed", set(clips) - done_clips)
 '

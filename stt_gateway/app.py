@@ -10,7 +10,7 @@ import re
 import shutil
 import tempfile
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
@@ -21,7 +21,7 @@ from starlette.routing import Route
 
 from . import audio
 from .audio import RATE
-from .config import LANGUAGE_NAMES, Model, Settings
+from .config import AUTO, LANGUAGE_NAMES, Model, Settings
 from .server import EngineServer
 from .transcribe import Transcriber, TranscriptionFailed, Vad
 
@@ -45,6 +45,8 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
     server = EngineServer(settings)
     transcriber = Transcriber(settings, server, vad)
     lock = asyncio.Lock()
+    names = [*(m.id for m in settings.models), AUTO]
+    spoken = settings.languages
 
     async def health(_: Request) -> Response:
         return JSONResponse({"status": "ok"})
@@ -55,8 +57,7 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
             {
                 "object": "list",
                 "data": [
-                    {"id": m.id, "object": "model", "created": created, "owned_by": "stt-gateway"}
-                    for m in settings.models
+                    {"id": name, "object": "model", "created": created, "owned_by": "stt-gateway"} for name in names
                 ],
             }
         )
@@ -96,14 +97,18 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
                     "unsupported_response_format",
                 )
             granularities = form.getlist("timestamp_granularities[]")
-            chosen = choose(str(form.get("model") or ""), str(form.get("language") or ""))
+            named, sent = str(form.get("model") or "").strip(), str(form.get("language") or "").strip()
+            auto = named == AUTO
+            chosen = choose(named, sent)
             if isinstance(chosen, Response):
                 return chosen
             model, language = chosen
-            if response_format == "verbose_json" and "word" in granularities and not model.word_times:
+            # AUTO may choose a model that does not time its words, so it never promises them.
+            name = AUTO if auto else model.id
+            if response_format == "verbose_json" and "word" in granularities and (auto or not model.word_times):
                 return error(
                     400,
-                    f"the model {model.id} does not time its words; leave out timestamp_granularities[]=word "
+                    f"the model {name} does not time its words; leave out timestamp_granularities[]=word "
                     "(verbose_json still has the segments with their times) or use another model",
                     "invalid_request_error",
                     "unsupported_timestamp_granularity",
@@ -128,6 +133,13 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
                 "audio_too_long",
             )
         try:
+            if auto and not sent:
+                heard = await transcriber.language(samples)
+                if heard is not None:
+                    model = settings.model_for(heard)
+                    if model is None:
+                        return unsupported(AUTO, heard, spoken, " spoken in the audio")
+                    language = heard
             result = await transcriber(samples, model, language if model.language_hint else None)
         except TranscriptionFailed as e:
             log.error("%s", e)
@@ -150,29 +162,38 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
             body["words"] = [{"word": w.text, "start": w.start, "end": w.end} for w in result.words]
         return JSONResponse(body)
 
-    def choose(name: str, language: str) -> tuple[Model, str] | Response:
+    def choose(name: str, sent: str) -> tuple[Model, str] | Response:
         """The model a request asks for (the first one if it names none) and the language of its audio (the model's
-        first if it names none), or the error to answer when either is unknown."""
-        model = settings.model(name.strip())
+        first if it names none), or the error to answer when either is unknown. AUTO gets the model of the language;
+        without a language that is the default one, used unless another language is heard."""
+        code = re.split("[-_]", sent.lower())[0]
+        if name == AUTO:
+            model = settings.model_for(code) if code else settings.models[0]
+            if model is None:
+                return unsupported(AUTO, sent, spoken)
+            return model, code or model.languages[0]
+        model = settings.model(name)
         if model is None:
-            known = ", ".join(m.id for m in settings.models)
             return error(
                 400,
-                f"the model {name!r} does not exist; use one of {known}",
+                f"the model {name!r} does not exist; use one of {', '.join(names)}",
                 "invalid_request_error",
                 "model_not_found",
             )
-        sent = language.strip()
-        language = re.split("[-_]", sent.lower())[0] or model.languages[0]
+        language = code or model.languages[0]
         if language not in model.languages:
-            return error(
-                400,
-                f"the model {model.id} does not transcribe the language {sent!r}; use one of "
-                f"{', '.join(model.languages)} (ISO 639-1 codes)",
-                "invalid_request_error",
-                "unsupported_language",
-            )
+            return unsupported(model.id, sent, model.languages)
         return model, language
+
+    def unsupported(name: str, language: str, known: Iterable[str], where: str = "") -> Response:
+        # Callers behind a proxy that drops the code look for the words "does not transcribe the language".
+        return error(
+            400,
+            f"the model {name} does not transcribe the language {language!r}{where}; use one of "
+            f"{', '.join(known)} (ISO 639-1 codes)",
+            "invalid_request_error",
+            "unsupported_language",
+        )
 
     async def internal_error(_: Request, exc: Exception) -> Response:
         # Starlette raises the exception again after this answer, so the server logs it.

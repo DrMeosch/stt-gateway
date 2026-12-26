@@ -1,6 +1,8 @@
 """The engine process's own code, without a model: the words it makes and its HTTP protocol."""
 
 import io
+import json
+import sys
 import threading
 import wave
 from http.server import HTTPServer
@@ -47,6 +49,36 @@ def test_a_lone_word_mark_starts_the_word_of_the_next_token():
 def test_tokens_before_the_first_word_mark_start_a_word():
     assert engine.join_tokens([("a", 0, 40), ("b", 40, 80), (" c", 120, 160)]) == [("ab", 0, 80), ("c", 120, 160)]
     assert engine.join_tokens([]) == []
+
+
+def test_the_language_is_named_for_each_stretch_on_the_cpu(monkeypatch, capsys):
+    heard = []
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def run(self, pcm):
+            heard.append(len(pcm))
+            return SimpleNamespace(candidates=(SimpleNamespace(code="de", p=0.75), SimpleNamespace(code="en", p=0.25)))
+
+    class Model(Session):
+        def __init__(self, path, backend):
+            assert (path, backend) == ("lang.gguf", "cpu")
+
+        def langid_session(self, n_threads):
+            assert n_threads == 2
+            return Session()
+
+    monkeypatch.setitem(sys.modules, "transcribe_cpp", SimpleNamespace(Model=Model))
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(wav(np.zeros(2500, dtype=np.int16)))))
+    monkeypatch.setattr(sys, "argv", ["engine", "--model", "lang.gguf", "--threads", "2", "--identify", "1000"])
+    engine.main()
+    assert json.loads(capsys.readouterr().out) == [{"de": 0.75, "en": 0.25}] * 3
+    assert heard == [1000, 1000, 500]
 
 
 def stereo_wav(frames: int) -> bytes:

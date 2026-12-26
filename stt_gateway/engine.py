@@ -9,6 +9,12 @@ memory the model held, GPU memory included.
 transcribe.cpp runs the model on the first GPU it can use (CUDA, in the CUDA image) and on the CPU when there is
 none: the image's CUDA module reports no device where no GPU or no NVIDIA driver is found.
 
+    python -m stt_gateway.engine --model FILE --identify N [--threads N]
+
+names the language instead, with a language model: it reads one WAV from stdin, hears each N samples of it on their
+own, writes a JSON list with the probability of every language ({"de": 0.98, ...}) for each to stdout, and exits. It
+always runs on the CPU, so it takes no GPU memory beside the speech model.
+
 HTTP on --host:--port, one request at a time:
 - GET /health answers 200 once the model is loaded.
 - POST /v1/audio/transcriptions, a multipart form with `file` (a 16 kHz mono 16-bit WAV) and optionally `language`
@@ -23,6 +29,7 @@ import argparse
 import io
 import json
 import logging
+import sys
 import time
 import wave
 from email.parser import BytesParser
@@ -121,6 +128,16 @@ class Engine:
         return {"text": result.text, "words": words_of(result)}
 
 
+def identify(model_path: str, threads: int, pcm: np.ndarray, length: int) -> list[dict[str, float]]:
+    """The probability of each language in each `length` samples of `pcm`."""
+    import transcribe_cpp
+
+    with transcribe_cpp.Model(model_path, backend="cpu") as model, model.langid_session(n_threads=threads) as session:
+        return [
+            {c.code: c.p for c in session.run(pcm[at : at + length]).candidates} for at in range(0, len(pcm), length)
+        ]
+
+
 def handler(engine: Engine) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args) -> None:
@@ -166,8 +183,12 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8081)
     parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--identify", type=int, metavar="N")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if args.identify:
+        json.dump(identify(args.model, args.threads, read_wav(sys.stdin.buffer.read()), args.identify), sys.stdout)
+        return
     engine = Engine(args.model, args.threads)
     HTTPServer((args.host, args.port), handler(engine)).serve_forever()
 

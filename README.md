@@ -1,10 +1,10 @@
 # stt-gateway
 
-An OpenAI-compatible speech-to-text service for English, German and Russian. It takes one ordinary upload of any
-length up to 2 hours, cuts it into pieces of about 12 seconds at pauses, and has each piece transcribed by a local
-speech model run by [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), on an NVIDIA GPU or on the
-CPU. It has no authentication of its own: run it behind a proxy or API gateway that authenticates the callers (see
-[Security](#security)).
+An OpenAI-compatible speech-to-text service for English, German, Russian, French and Spanish. It takes one ordinary
+upload of any length up to 2 hours, cuts it into pieces of about 12 seconds at pauses, and has each piece transcribed
+by a local speech model run by [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), on an NVIDIA GPU or
+on the CPU. It has no authentication of its own: run it behind a proxy or API gateway that authenticates the callers
+(see [Security](#security)).
 
 Why the pieces: a speech model's memory grows quickly with the length of what it hears (one 5-minute upload asked
 for 3.57 GB on a 2 GB GPU and took the server down), and Parakeet v2 drops whole stretches of speech in long uploads.
@@ -19,6 +19,7 @@ The request's `model` field chooses the model; a request without one gets the En
 | `parakeet-tdt-0.6b-v2` (default) | English | NVIDIA [parakeet-tdt-0.6b-v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) | CC-BY-4.0 |
 | `canary-1b-flash` | German (also English, Spanish and French) | NVIDIA [canary-1b-flash](https://huggingface.co/nvidia/canary-1b-flash) | CC-BY-4.0 |
 | `gigaam-v3-e2e-rnnt` | Russian | ai-sage [GigaAM-v3](https://huggingface.co/ai-sage/GigaAM-v3) e2e RNN-T | MIT |
+| `auto` | the one spoken, of those above | one of the three, chosen by listening; see [The language of a recording](#the-language-of-a-recording) | |
 
 All three are GGUF files converted and quantized by the transcribe.cpp project and are part of the image: Parakeet
 and GigaAM with 8-bit weights (Q8_0), Canary with 4-bit K-quants (Q4_K_M) to fit the GPU (see
@@ -34,6 +35,58 @@ Only one model is loaded at a time: the gateway runs it in a speech engine proce
 10 minutes without one. A request for another model stops that process first, so its memory, GPU memory included, is
 free before the next model loads; switching costs the new model's load and warm-up (seconds on a GPU, about 10 s on
 the CPU), so a mix of languages is best served by one instance per model.
+
+## The language of a recording
+
+With the model name `auto` the gateway listens to the recording first and transcribes it with the first model of the
+table that knows the language: English with Parakeet, German, French and Spanish with Canary, Russian with GigaAM.
+`verbose_json` names the language found. When the request sends a `language`, the gateway does not listen and uses the
+model for that one.
+
+- It listens at up to 8 places of 10 s, one in each of 8 equal sections of the recording, so music or a short opening
+  in another language does not decide. In each section it looks for speech with Silero VAD, from the middle outwards,
+  30 s at a time and at most 5 times. So the time it takes has a limit that does not grow with the length.
+- SpeechBrain's [lang-id-voxlingua107-ecapa](https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa)
+  (Apache-2.0, 8-bit) gives the probability of 107 languages for each place; the average, weighted by the seconds of
+  speech, decides.
+- Only the language with the largest share can count as another one; the shares of others are never added to it.
+  The model mixes up close relatives: Belarusian counts as Russian, Luxembourgish and Yiddish as German, Scots as
+  English.
+- It also partly takes British English for Welsh, the Spanish of Spain for Catalan or Galician, and Swiss German for
+  Afrikaans. When one of these is in front, it counts as English, Spanish or German if its share is at most 70% or
+  speech was found at fewer than 4 places. Spanish and German must then have some share of their own: 0.5% for
+  Spanish, 10% for German. So real Welsh with speech at fewer than 4 places still counts as English. Real Galician
+  with speech at fewer than 4 places is mostly still taken for Spanish (14 of 16 single places of the two Galician
+  shows below), but no longer with more; single places of Catalan are mostly refused (31 of 32).
+- A recording in any other language is refused with 400 `unsupported_language`, not transcribed with the wrong model.
+  With speech at fewer than 4 places the guess is less sure: there, if the language in front has at most 70%, the
+  likeliest language the gateway knows is taken, provided it has at least 10%. Ukrainian and Portuguese in front are
+  always refused. Fewer than 4 places with speech is always so under 40 s, and can also happen in a longer recording
+  with little speech.
+- With speech at only 4 to 6 places, Spanish from Spain can be refused as Catalan or Galician: in 34 of 420
+  combinations of 4 places out of the 6 European Spanish shows measured this way, in 5 of 168 with 6 places, and in
+  none with 8.
+- Where no speech is found, the recording is handled as English. A place with less than 3 s of
+  speech, and less than a tenth of the recording's length, counts as having none: voice detection hears such moments
+  in music. So a recording whose speech is only such moments is handled as English too. In a
+  recording of over 20 minutes in which speech is rare, the places searched can miss it.
+- One recording gets one language: a part in another language is transcribed as if it were in the main one.
+- The language model runs on the CPU, in a process of its own that ends when it has answered. It takes no GPU memory,
+  and the loaded speech model stays loaded: the next recording in the same language costs only the listening.
+- Listening is part of the request: others get 429 meanwhile, and if it fails twice the request fails with 502. A
+  caller that gives up does not stop it, as with the transcription itself.
+
+Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
+
+- Listening took 7 to 9 s for 10 minutes of speech and 7 to 16 s for 2 hours (three runs each).
+- 40 public podcasts and radio shows, the first 9 to 34 minutes of one episode each: all 8 British, Irish and
+  Scottish, 8 German and Swiss German, 2 Russian and 8 Spanish ones got their language. Of the other 14, 12 were
+  refused: the Polish one, 4 Catalan, 3 of 4 Welsh, 2 of 3 Ukrainian and both Galician ones. The Welsh one with English
+  in it was taken for English, the one that switches between Ukrainian and Russian for Russian. The limits above were
+  chosen on these same shows, and only two Galician ones were among them.
+- 256 single read sentences of [FLEURS](https://huggingface.co/datasets/google/fleurs) in ten languages: 251 were
+  taken or refused as described above (Welsh ones, being short, as English), 37 of 40 German ones. Of their first 4 s
+  alone, 238 of 247 were. A short recording has only one place to listen at, so send its `language` when it is known.
 
 ## What it does with a request
 
@@ -139,9 +192,9 @@ punctuation, "hatten , legte", which the gateway joins to the word before it). W
 |---|---|
 | `file` | the audio, required |
 | `response_format` | `json` (default, `{"text": ...}`), `text`, or `verbose_json` (`task`, `language`, `duration`, `text`, one segment for each piece that contributes words after cleanup) |
-| `timestamp_granularities[]` | In `verbose_json`, `word` adds top-level `words` (`word`, `start`, `end`, in seconds); other response formats ignore it. For `canary-1b-flash`, which does not time its words, it is refused with `verbose_json` |
-| `model` | the model, one of [Models](#models); `parakeet-tdt-0.6b-v2` when absent or empty |
-| `language` | the language of the audio as an ISO 639-1 code (`en`, `de`, `ru`, ...; case and a region such as `en-US` or `de_DE` are ignored); the model's own language when absent. It never chooses the model. `canary-1b-flash` is told it (`de`, `en`, `es` or `fr`); the English and Russian models take only their one language |
+| `timestamp_granularities[]` | In `verbose_json`, `word` adds top-level `words` (`word`, `start`, `end`, in seconds); other response formats ignore it. For `canary-1b-flash`, which does not time its words, and for `auto`, which may choose it, it is refused with `verbose_json` |
+| `model` | the model, one of [Models](#models); `parakeet-tdt-0.6b-v2` when absent or empty; `auto` chooses it by the language |
+| `language` | the language of the audio as an ISO 639-1 code (`en`, `de`, `ru`, ...; case and a region such as `en-US` or `de_DE` are ignored); the model's own language when absent. It chooses the model only for `auto`, which listens for the language when it is absent. `canary-1b-flash` is told it (`de`, `en`, `es` or `fr`); the English and Russian models take only their one language |
 | `prompt`, `temperature`, ... | accepted and ignored |
 
 Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`:
@@ -150,16 +203,16 @@ Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`:
 |---|---|---|
 | 400 | `missing_file`, `invalid_form`, `invalid_audio`, `unsupported_response_format` | a bad request; the upload is not audio, or holds none |
 | 400 | `model_not_found` | `model` names no model of the gateway; the message lists them. There is no fallback to another model |
-| 400 | `unsupported_language` | the model does not transcribe the `language` asked for; the message lists those it does |
-| 400 | `unsupported_timestamp_granularity` | word timestamps (`verbose_json` with `timestamp_granularities[]=word`) from a model that does not time its words |
+| 400 | `unsupported_language` | the model does not transcribe the `language` asked for, or, for `auto`, the one spoken; the message contains "does not transcribe the language" and lists those it does |
+| 400 | `unsupported_timestamp_granularity` | word timestamps (`verbose_json` with `timestamp_granularities[]=word`) from a model that does not time its words, or from `auto` |
 | 400 | `audio_too_long` | more than 2 hours of audio |
 | 429 | `busy` | another request is being transcribed; see `Retry-After` |
-| 502 | `transcription_failed` | a piece failed twice, or the engine did not start (twice) |
+| 502 | `transcription_failed` | a piece failed twice, the engine did not start (twice), or the language could not be heard (twice) |
 
 `verbose_json` names the language transcribed (`english`, `german`, `russian`, `spanish` or `french`).
 
 `GET /health` answers `{"status": "ok"}` while the gateway runs; it does not start the engine.
-`GET /v1/models` answers `{"object": "list", "data": [...]}`. Each model entry has its `id`, `object: "model"`, the current Unix-second `created` time, and `owned_by: "stt-gateway"`; the entries are in the table's order. It does not start the engine or get refused while a transcription is busy.
+`GET /v1/models` answers `{"object": "list", "data": [...]}`. Each model entry has its `id`, `object: "model"`, the current Unix-second `created` time, and `owned_by: "stt-gateway"`; the entries are in the table's order, `auto` last. It does not start the engine or get refused while a transcription is busy.
 
 ## Settings
 
@@ -238,6 +291,9 @@ request of real speech of that length: 19 s (a 15 s piece with 2 s of context on
 | Engine process peak over the test recordings, CPU (measured) | 1.37 GB | 1.56 GB | 0.51 GB |
 | GPU memory (derived) | about 1.0 GB | about 1.1 GB | about 0.45 GB |
 
+The language model of `auto` (27 MB file) adds a process with a peak of about 0.15 GB (measured) for the seconds it
+listens. It runs on the CPU with the GPU hidden from it, so the GPU figures stay as they are.
+
 Measured with transcribe.cpp 0.6.0 on a 2-core amd64 CPU without a GPU. On the CPU, the process peak holds the
 weights (memory-mapped from the file, so in reclaimable page cache), the compute buffers, the model's convolution
 weights converted from 16 to 32 bits for the CPU, and Python. The test recordings are those of [German](#german),
@@ -269,7 +325,7 @@ amd64 only (the tests need no GPU).
 The image builds of CI also run a smoke test ([`.github/scripts/smoke_image.sh`](.github/scripts/smoke_image.sh)): it
 transcribes generated audio and then one short public-domain speech clip per language
 ([`.github/scripts/speech/`](.github/scripts/speech/README.md)) with every model that takes the language, through the
-real engine and models.
+real engine and models, and has `auto` find the language of each clip.
 
 Locally, with the dependencies of `requirements.txt` and `requirements-test.txt` installed:
 `VAD_MODEL_PATH=<silero_vad.onnx> FFMPEG=<ffmpeg> python -m pytest`.
@@ -309,6 +365,8 @@ their own licences, listed with their notices in [THIRD-PARTY.md](THIRD-PARTY.md
   (https://creativecommons.org/licenses/by/4.0/); GigaAM-v3 by ai-sage (https://huggingface.co/ai-sage/GigaAM-v3)
   under the MIT licence. All three converted to GGUF and quantized by the transcribe.cpp project
   (https://huggingface.co/handy-computer).
+- `lang-id-voxlingua107-ecapa` by SpeechBrain (https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa) under
+  the Apache License 2.0, converted and quantized by the same project.
 - transcribe.cpp, ggml, miniz and Silero VAD under the MIT licence.
 - ffmpeg under the LGPL 2.1 or later; the image holds its source tarball and build script under
   `/usr/share/doc/stt-gateway/ffmpeg/`.

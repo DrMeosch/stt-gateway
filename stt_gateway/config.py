@@ -42,6 +42,9 @@ MODELS = (
     Model("gigaam-v3-e2e-rnnt", "gigaam-v3-e2e-rnnt.gguf", ("ru",), language_hint=False, english_cleanup=False),
 )
 
+# The model name that has the gateway listen for the language and use the first model above that transcribes it.
+AUTO = "auto"
+
 # The names of the languages, as OpenAI's verbose_json gives them.
 LANGUAGE_NAMES = {"de": "german", "en": "english", "es": "spanish", "fr": "french", "ru": "russian"}
 
@@ -59,7 +62,9 @@ class Settings:
     engine_threads: int = 0
     # The speech models served; the first is the default.
     models: tuple[Model, ...] = MODELS
-    # Silero VAD model (ONNX) used to find the pauses.
+    # The language model of AUTO, in the directory of the model files.
+    language_model: str = "lang-id-voxlingua107-ecapa.gguf"
+    # Silero VAD model (ONNX) used to find the pauses, and the speech to hear the language in.
     vad_model_path: str = "/opt/models/silero_vad.onnx"
     # ffmpeg, which decodes every upload.
     ffmpeg: str = "ffmpeg"
@@ -86,7 +91,8 @@ class Settings:
     max_audio: float = 7200.0
     # Retry-After of the 429 answer sent while another request is being transcribed, in seconds.
     retry_after: int = 5
-    # Longest wait for the engine to start (and load its model), and for one piece to be transcribed, in seconds.
+    # Longest wait for the engine to start (and load its model), and for one piece to be transcribed or the language
+    # to be heard, in seconds.
     start_timeout: float = 120.0
     piece_timeout: float = 120.0
 
@@ -95,6 +101,15 @@ class Settings:
         if not name:
             return self.models[0]
         return next((m for m in self.models if m.id == name), None)
+
+    @property
+    def languages(self) -> list[str]:
+        """The languages of all served models."""
+        return sorted({code for m in self.models for code in m.languages})
+
+    def model_for(self, language: str) -> Model | None:
+        """The first served model that transcribes the language."""
+        return next((m for m in self.models if language in m.languages), None)
 
 
 ENVIRONMENT = (
