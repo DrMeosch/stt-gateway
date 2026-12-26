@@ -200,7 +200,7 @@ def test_a_place_lies_where_the_speech_is():
     ("heard", "language"),
     [
         ([{"be": 0.6, "ru": 0.4}], "ru"),
-        ([{"be": 0.3, "ru": 0.3, "uk": 0.4}], "ru"),
+        ([{"be": 0.3, "ru": 0.3, "uk": 0.4}], "uk"),
         ([{"uk": 0.6, "ru": 0.4}] * CLEAR_PLACES, "uk"),
         ([{"lb": 0.5, "yi": 0.3, "nl": 0.2}], "de"),
         ([{"sco": 0.8, "gd": 0.2}], "en"),
@@ -221,7 +221,50 @@ def test_a_short_recording_is_refused_only_when_its_language_is_sure():
     assert decide([{"gv": 0.59, "de": 0.27, "af": 0.14}], [1], SERVED)[0] == "de"
     assert decide([{"pl": 0.95, "ru": 0.05}], [1], SERVED)[0] == "pl"
     assert decide([{"pl": 0.6, "ru": 0.4}] * CLEAR_PLACES, [1] * CLEAR_PLACES, SERVED)[0] == "pl"
-    assert decide([{"xx": 0.5}], [1], SERVED)[1] == 0.0
+    assert decide([{"xx": 0.5}], [1], SERVED)[0] not in SERVED
+
+
+@pytest.mark.parametrize("count", [1, 3, 8])
+@pytest.mark.parametrize(
+    "heard",
+    [
+        {"pt": 0.45, "gl": 0.40, "es": 0.15},
+        {"uk": 0.45, "be": 0.30, "ru": 0.25},
+        {"gl": 0.79, "pt": 0.21},
+        {"pl": 0.65, "cs": 0.35},
+    ],
+)
+def test_shares_added_together_or_guessed_do_not_serve_another_language(heard, count):
+    assert decide([heard] * count, [1] * count, SERVED)[0] not in SERVED
+
+
+@pytest.mark.parametrize(
+    ("heard", "count", "language"),
+    [
+        ({"ca": 0.503, "gl": 0.411, "el": 0.043, "eu": 0.025, "es": 0.013}, 8, "es"),  # a show from Spain
+        ({"gl": 0.589, "es": 0.225, "ca": 0.085, "is": 0.049}, 8, "es"),
+        ({"en": 0.502, "cy": 0.495}, 8, "en"),
+        ({"af": 0.292, "de": 0.258, "lb": 0.175, "yi": 0.105, "no": 0.084}, 8, "de"),  # a Swiss German show
+        ({"cy": 0.99, "en": 0.01}, 1, "en"),
+        ({"ca": 0.9, "es": 0.1}, 1, "es"),
+    ],
+)
+def test_a_lookalike_in_front_counts_as_its_neighbour(heard, count, language):
+    assert decide([heard] * count, [1] * count, SERVED)[0] == language
+
+
+@pytest.mark.parametrize(
+    ("heard", "count"),
+    [
+        ({"gl": 0.789, "ca": 0.144, "es": 0.037}, 8),  # a Galician show
+        ({"gl": 0.747, "es": 0.106, "ca": 0.086, "eu": 0.059}, 8),  # another
+        ({"ca": 0.96, "es": 0.04}, 8),
+        ({"ca": 1.0}, 1),
+        ({"af": 0.985, "de": 0.008}, 1),
+    ],
+)
+def test_a_clear_lookalike_is_refused(heard, count):
+    assert decide([heard] * count, [1] * count, SERVED)[0] not in SERVED
 
 
 def test_a_place_counts_by_its_speech():

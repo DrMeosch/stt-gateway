@@ -49,15 +49,23 @@ model for that one.
 - SpeechBrain's [lang-id-voxlingua107-ecapa](https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa)
   (Apache-2.0, 8-bit) gives the probability of 107 languages for each place; the average, weighted by the seconds of
   speech, decides.
-- Close relatives count together, because the model mixes them up: Belarusian counts as Russian, Luxembourgish and
-  Yiddish as German, Scots as English. British English is partly taken for Welsh, and the Spanish of Spain for
-  Catalan or Galician: these count as English and Spanish too, unless one of them has over 80% on average over at
-  least 4 places. So real Welsh and Catalan are refused in a longer recording, but not in one under 40 s; Galician,
-  close to Spanish, may be transcribed as Spanish at any length.
-  Ukrainian does not count as Russian.
+- Only the language with the largest share can count as another one; the shares of others are never added to it.
+  The model mixes up close relatives: Belarusian counts as Russian, Luxembourgish and Yiddish as German, Scots as
+  English.
+- It also partly takes British English for Welsh, the Spanish of Spain for Catalan or Galician, and Swiss German for
+  Afrikaans. When one of these is in front, it counts as English, Spanish or German if its share is at most 70% or
+  speech was found at fewer than 4 places. Spanish and German must then have some share of their own: 0.5% for
+  Spanish, 10% for German. So real Welsh with speech at fewer than 4 places still counts as English. Real Galician
+  with speech at fewer than 4 places is mostly still taken for Spanish (14 of 16 single places of the two Galician
+  shows below), but no longer with more; single places of Catalan are mostly refused (31 of 32).
 - A recording in any other language is refused with 400 `unsupported_language`, not transcribed with the wrong model.
-  With under 4 places (under 40 s) the guess is less sure, so there a refusal needs over 70% for that language;
-  otherwise the likeliest language the gateway knows is taken.
+  With speech at fewer than 4 places the guess is less sure: there, if the language in front has at most 70%, the
+  likeliest language the gateway knows is taken, provided it has at least 10%. Ukrainian and Portuguese in front are
+  always refused. Fewer than 4 places with speech is always so under 40 s, and can also happen in a longer recording
+  with little speech.
+- With speech at only 4 to 6 places, Spanish from Spain can be refused as Catalan or Galician: in 34 of 420
+  combinations of 4 places out of the 6 European Spanish shows measured this way, in 5 of 168 with 6 places, and in
+  none with 8.
 - Where no speech is found, the recording is handled as English. In a recording of over 20 minutes in which speech is
   rare, the places searched can miss it.
 - One recording gets one language: a part in another language is transcribed as if it were in the main one.
@@ -70,13 +78,13 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
 
 - Listening took 7 to 9 s for 10 minutes of speech and 7 to 16 s for 2 hours (three runs each).
 - 40 public podcasts and radio shows, the first 9 to 34 minutes of one episode each: all 8 British, Irish and
-  Scottish, 8 German and Swiss German, 2 Russian and 8 Spanish ones got their language (the rule for Catalan and
-  Galician was made with these Spanish ones). Of the other 14, the Polish one, 4 Catalan, 3 of 4 Welsh and 2 of 3
-  Ukrainian ones were refused; a Welsh one with English in it was taken for English, one that switches between
-  Ukrainian and Russian for Russian, and the 2 Galician ones for Spanish.
-- 256 single read sentences of [FLEURS](https://huggingface.co/datasets/google/fleurs) in ten languages: 253 were
-  taken or refused as described above (Welsh ones, being short, as English), 38 of 40 German ones. Of their first 4 s
-  alone, 237 of 247 were. A short recording has only one place to listen at, so send its `language` when it is known.
+  Scottish, 8 German and Swiss German, 2 Russian and 8 Spanish ones got their language. Of the other 14, 12 were
+  refused: the Polish one, 4 Catalan, 3 of 4 Welsh, 2 of 3 Ukrainian and both Galician ones. The Welsh one with English
+  in it was taken for English, the one that switches between Ukrainian and Russian for Russian. The limits above were
+  chosen on these same shows, and only two Galician ones were among them.
+- 256 single read sentences of [FLEURS](https://huggingface.co/datasets/google/fleurs) in ten languages: 251 were
+  taken or refused as described above (Welsh ones, being short, as English), 37 of 40 German ones. Of their first 4 s
+  alone, 238 of 247 were. A short recording has only one place to listen at, so send its `language` when it is known.
 
 ## What it does with a request
 

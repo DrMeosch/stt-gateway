@@ -25,15 +25,17 @@ ENOUGH = 5 * RATE  # samples of speech in a place that end the search in its sec
 
 # Languages the model takes a neighbour's speech for: each counts as that neighbour.
 RELATIVES = {"be": "ru", "lb": "de", "yi": "de", "sco": "en"}
-# British English scores partly as Welsh, and the Spanish of Spain partly as Catalan and Galician, at a single place now
-# and then almost wholly. Each counts as that neighbour too, unless the recording is clearly in it: over this share,
-# averaged over at least this many places.
-LOOKALIKES = {"cy": "en", "ca": "es", "gl": "es"}
-CLEAR = 0.8
-CLEAR_PLACES = 4
-# In a recording with fewer places a wrong guess is common, but then the model is unsure: a language that is not served
-# needs more than this share there, or else the likeliest served one is taken.
-SURE = 0.7
+# Languages the model takes a neighbour's speech for, though they are languages of their own: the neighbour, and the
+# share of its own it needs beside them. British English scores partly as Welsh, at one place almost wholly, so English
+# needs none. The Spanish of Spain scores partly as Catalan and Galician, and Swiss German partly as Afrikaans.
+LOOKALIKES = {"cy": ("en", 0.0), "ca": ("es", 0.005), "gl": ("es", 0.005), "af": ("de", 0.1)}
+# Over this share the model is sure: a lookalike is then itself, unless there are too few places to tell, and a
+# language that is not served is then refused even there.
+CLEAR = 0.7
+CLEAR_PLACES = 4  # with speech at fewer places than this, a wrong guess is common
+GUESS = 0.1  # the share of its own a served language needs to be taken instead of an unsure one
+# Close to Russian and Spanish, but other languages: never guessed to be something else.
+OTHERS = ("uk", "pt")
 
 
 def places(samples: np.ndarray, vad: Vad) -> list[tuple[int, int]]:
@@ -63,17 +65,22 @@ def _place(samples: np.ndarray, begin: int, end: int, vad: Vad) -> tuple[int, in
 
 
 def decide(heard: list[dict[str, float]], speech: list[int], served: Collection[str]) -> tuple[str, float]:
-    """The language of the recording and its share, from the probability of each language at each place, a place
-    counting by its samples of speech. `served` are the languages the gateway transcribes."""
+    """The language of the recording and that language's own share, from the probability of each language at each place,
+    a place counting by its samples of speech. `served` are the languages the gateway transcribes. Only the language
+    in front can count as another one; shares are never added together to beat it."""
     shares: dict[str, float] = {}
     for languages, weight in zip(heard, speech, strict=True):
         for language, p in languages.items():
-            language = RELATIVES.get(language, language)
             shares[language] = shares.get(language, 0.0) + p * weight / sum(speech)
-    for lookalike, language in LOOKALIKES.items():
-        if len(heard) < CLEAR_PLACES or shares.get(lookalike, 0.0) <= CLEAR:
-            shares[language] = shares.get(language, 0.0) + shares.pop(lookalike, 0.0)
-    language = max(shares, key=shares.__getitem__)
-    if language not in served and len(heard) < CLEAR_PLACES and shares[language] <= SURE:
-        language = max(served, key=lambda code: shares.get(code, 0.0))
+    lead = max(shares, key=shares.__getitem__)
+    few = len(heard) < CLEAR_PLACES
+    language = RELATIVES.get(lead, lead)
+    if lead in LOOKALIKES:
+        neighbour, needed = LOOKALIKES[lead]
+        if (few or shares[lead] <= CLEAR) and shares.get(neighbour, 0.0) >= needed:
+            language = neighbour
+    if language not in served and few and shares[lead] <= CLEAR and lead not in OTHERS:
+        guess = max(served, key=lambda code: shares.get(code, 0.0))
+        if shares.get(guess, 0.0) >= GUESS:
+            language = guess
     return language, shares.get(language, 0.0)
