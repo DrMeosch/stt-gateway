@@ -42,6 +42,12 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
         from .vad import SileroVad
 
         vad = SileroVad(settings.vad_model_path)
+    for model in settings.models:
+        if settings.custom_words and model.word_characters:
+            usable = settings.words_for(model)
+            log.info("custom words for %s: %d", model.id, len(usable))
+            if unusable := [word for word in settings.custom_words if word not in usable]:
+                log.warning("custom words left out, %s cannot write them: %s", model.id, ", ".join(unusable))
     server = EngineServer(settings)
     transcriber = Transcriber(settings, server, vad)
     lock = asyncio.Lock()

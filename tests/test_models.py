@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -19,6 +20,7 @@ MANY = Model("many", "many.gguf", ("de", "en", "fr"), language_hint=True, englis
 ONE = Model("one", "one.gguf", ("ru",), language_hint=False, english_cleanup=False)
 UNTIMED = Model("untimed", "untimed.gguf", ("de", "fr"), language_hint=True, english_cleanup=False, word_times=False)
 MODELS = (ENGLISH, MANY, ONE, UNTIMED)
+TAKES_WORDS = replace(ENGLISH, word_characters=frozenset("abc -"))
 
 
 def loaded(g) -> list[str]:
@@ -124,6 +126,31 @@ async def test_a_failed_piece_restarts_the_engine_with_the_same_model(gateway_fa
     r = await g.transcribe(samples, model=MANY.id)
     assert (r.status_code, r.json()["text"]) == (200, " ".join(names))
     assert loaded(g) == [MANY.file, MANY.file]
+
+
+async def test_every_start_gives_the_custom_words_to_the_model_that_takes_them_and_to_no_other(
+    gateway_factory, caplog, monkeypatch
+):
+    monkeypatch.setenv("CUSTOM_WORDS", "-a b,xyz,cab")
+    caplog.set_level("INFO", logger="stt_gateway.app")
+    g = gateway_factory(models=(TAKES_WORDS, ONE), custom_words=("-a b", "xyz", "cab"))
+    assert "custom words for english: 2" in caplog.text
+    assert "custom words left out, english cannot write them: xyz" in caplog.text
+    g.steer(fail={"1": "crash"})
+    samples, _ = words()
+    for model in (TAKES_WORDS.id, ONE.id, "auto"):
+        assert (await g.transcribe(samples, model=model)).status_code == 200
+    assert loaded(g) == [ENGLISH.file, ENGLISH.file, ONE.file, ENGLISH.file]
+    assert [e["words"] for e in g.events("start")] == ["-a b\ncab", "-a b\ncab", "", "-a b\ncab"]
+    assert [e["words"] for e in g.events("identify")] == [""]
+    assert not any(word in arg for e in g.events("start") for arg in e["argv"] for word in g.settings.custom_words)
+
+
+async def test_without_custom_words_the_engine_is_started_as_before(gateway_factory):
+    g = gateway_factory(models=(TAKES_WORDS,))
+    samples, _ = words()
+    assert (await g.transcribe(samples)).status_code == 200
+    assert [e["words"] for e in g.events("start")] == [""]
 
 
 async def test_the_language_defaults_to_the_models_first_and_is_passed_to_a_model_that_takes_it(gateway_factory):

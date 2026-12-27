@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import re
+import string
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -26,11 +28,27 @@ class Model:
     # Whether the model times its words. The pieces for one that does not are sent without context and its words
     # take the times of their piece: a request cannot ask it for word timestamps.
     word_times: bool = True
+    # The characters it can write in a custom word; none for a model that takes no custom words.
+    word_characters: frozenset[str] = frozenset()
 
+
+# The characters Parakeet v2 can write: those of its tokens, and the space.
+PARAKEET_CHARACTERS = frozenset(
+    string.ascii_letters + string.digits + " "
+    "!$%',-./:?^¡£¿ÀÁÅÆÇÉÍÎÖØÜßàáâãäåæçèéêëìíîïñòóôõöøùúûüĀāćČčđēėęěħīŁłńőœŚśŠšūźżŽžșțΓΔΚΦΨΩάέί"
+    "αβγδεζηθικλμνξοπρστυφχψωόПабвгдезиклмнопрстуфхчыьэя€"
+)
 
 # The models in the image; the first is used when a request names none.
 MODELS = (
-    Model("parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v2.gguf", ("en",), language_hint=False, english_cleanup=True),
+    Model(
+        "parakeet-tdt-0.6b-v2",
+        "parakeet-tdt-0.6b-v2.gguf",
+        ("en",),
+        language_hint=False,
+        english_cleanup=True,
+        word_characters=PARAKEET_CHARACTERS,
+    ),
     Model(
         "canary-1b-flash",
         "canary-1b-flash.gguf",
@@ -60,6 +78,8 @@ class Settings:
     model_dir: str = "/opt/models"
     engine_port: int = 8081
     engine_threads: int = 0
+    # Words the English model prefers when it hears something similar, such as names it does not know (CUSTOM_WORDS).
+    custom_words: tuple[str, ...] = ()
     # The speech models served; the first is the default.
     models: tuple[Model, ...] = MODELS
     # The language model of AUTO, in the directory of the model files.
@@ -101,6 +121,10 @@ class Settings:
         if not name:
             return self.models[0]
         return next((m for m in self.models if m.id == name), None)
+
+    def words_for(self, model: Model) -> list[str]:
+        """The custom words the model can write."""
+        return [word for word in self.custom_words if model.word_characters.issuperset(word)]
 
     @property
     def languages(self) -> list[str]:
@@ -147,4 +171,7 @@ def load(env: Mapping[str, str] = os.environ) -> Settings:
             values[name] = kind(raw)
         except ValueError:
             raise ValueError(f"{name.upper()} must be a {kind.__name__}, not {raw!r}") from None
+    # A list copied with its bullets ("- word") counts too.
+    words = (" ".join(word.split()).removeprefix("- ") for word in re.split(r"[,\n]", env.get("CUSTOM_WORDS", "")))
+    values["custom_words"] = tuple(dict.fromkeys(word for word in words if word))
     return Settings(**values)

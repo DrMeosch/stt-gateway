@@ -139,6 +139,47 @@ The lists are fixed in [`stt_gateway/config.py`](stt_gateway/config.py). It appl
 `verbose_json` the words removed leave the segment text and, when requested, the top-level `words` too, while the
 words kept keep their times.
 
+## Custom words
+
+Names and technical words the English model does not know come back as similar-sounding normal words. `CUSTOM_WORDS`
+gives it a list to prefer, words or short phrases separated by commas or line breaks (a list copied with its bullets,
+`- word`, works too):
+
+```sh
+docker run -d --name stt-gateway -p 127.0.0.1:8000:8000 \
+  -e CUSTOM_WORDS='Grafana, Jellyfin, Visual Studio Code' ghcr.io/drmeosch/stt-gateway:latest
+```
+
+- The list applies to every English transcript of `parakeet-tdt-0.6b-v2`, also when `auto` chooses it. Canary and GigaAM
+  take no list, so nothing changes for them. An empty or missing list changes nothing.
+- It does not learn: a new word is added to the setting, and the container started again with it.
+- Write a word as it should appear in the transcript. Only the case of its first letter is the model's choice: `htop`
+  can come out as `Htop`. A listed `dns` does not match a transcript's `DNS`, so list abbreviations in capitals.
+- The model has to begin the word on its own; the list then makes it more likely to go on with it (transcribe.cpp's
+  phrase boosting). So a word it hears as something that starts differently is not found, a word that is a single
+  token of the model gains nothing, and silence never becomes a word.
+- Words with characters the model cannot write, such as `C++`, `R&D` or quotation marks, are left out. When it starts,
+  the gateway logs how many words it uses and a warning that names those left out. A count far below the length of
+  the list means that the separators are wrong.
+
+Keep the list to the words that matter: they compete with each other, and the more there are, the likelier one replaces a
+normal word. Measured with transcribe.cpp 0.6.0 and the image's model on the CPU, each recording transcribed whole:
+
+| Words on the list | Listed words right | Words changed in unrelated speech | WER of that speech |
+|---|---|---|---|
+| none | 50 of 132 | | 1.65% |
+| 22 | 99 of 132 | 0 of 2551 | 1.65% |
+| 1000 | 89 of 132 | 13 of 2551 | 1.80% |
+| 5000 | not measured | 17 of 2551 | 2.12% |
+
+- The listed words are 22 product and program names in 132 synthetic sentences, 6 voices (Piper) for each name. The longer lists
+  add names of software packages, many of them close to normal words. Names whose start is heard differently stayed wrong
+  ("Orthelia" for "Authelia", "traffic" for "Traefik").
+- The unrelated speech is 112 LibriSpeech test-clean utterances, 16 minutes. In 56 more synthetic sentences with normal
+  words close to the 22 names ("mosquito", "lunar", "next cloud") neither 22 nor 1000 words changed anything.
+- The list costs no measurable time per request. 1000 words take about 35 MB of memory, 5000 about 200 MB, not on the
+  GPU.
+
 ## German
 
 The German model is NVIDIA's canary-1b-flash, not Parakeet v3 (`parakeet-tdt-0.6b-v3`, NVIDIA's multilingual
@@ -230,6 +271,7 @@ from environment variables; an unset or empty one keeps its default.
 | `ENGINE_PORT` | port of the engine, on 127.0.0.1 only, inside the container (8081) |
 | `ENGINE_THREADS` | CPU threads of the engine; 0 leaves the value to the engine's own default |
 | `FFMPEG` | the ffmpeg program |
+| `CUSTOM_WORDS` | words the English model prefers, separated by commas or line breaks (none); see [Custom words](#custom-words) |
 
 `MODEL_PATH`, `PARAKEET_SERVER`, `PARAKEET_PORT` and `PARAKEET_THREADS` of earlier versions are no longer read; the
 gateway refuses to start while one is set, naming its replacement.

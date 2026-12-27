@@ -97,8 +97,9 @@ class EngineServer:
             args += ["--threads", str(s.engine_threads)]
         log.info("starting the engine for %s", model.id)
         began = time.monotonic()
+        env = {**os.environ, "CUSTOM_WORDS": "\n".join(s.words_for(model))}
         try:
-            self._process = await asyncio.create_subprocess_exec(*args)
+            self._process = await asyncio.create_subprocess_exec(*args, env=env)
         except OSError as e:
             raise ServerError(f"the engine could not be started: {e}") from None
         self._model = model
@@ -206,7 +207,7 @@ class EngineServer:
                 *args,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                env={**os.environ, "CUDA_VISIBLE_DEVICES": ""},
+                env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "CUSTOM_WORDS": ""},
             )
         except OSError as e:
             raise ServerError(f"the engine could not be started: {e}") from None

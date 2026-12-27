@@ -36,6 +36,19 @@ def test_a_setting_no_longer_read_is_refused_with_its_replacement(old):
     assert config.load({old: ""}) == config.load({})
 
 
+def test_custom_words_are_separated_by_commas_or_line_breaks():
+    env = {"CUSTOM_WORDS": " Grafana, Visual  Studio Code\r\nnode.js,\n\n,Grafana\n - Jellyfin,"}
+    assert config.load(env).custom_words == ("Grafana", "Visual Studio Code", "node.js", "Jellyfin")
+    for empty in ({}, {"CUSTOM_WORDS": ""}, {"CUSTOM_WORDS": " ,\n "}):
+        assert config.load(empty).custom_words == ()
+
+
+def test_only_the_english_model_gets_custom_words_and_only_those_it_can_write():
+    s = config.load({"CUSTOM_WORDS": 'Grafana,C++,Zoë,<blank>,"quoted",-dash'})
+    assert s.words_for(s.models[0]) == ["Grafana", "Zoë", "-dash"]
+    assert [s.words_for(m) for m in s.models[1:]] == [[]] * (len(s.models) - 1)
+
+
 def test_the_served_models_fit_together():
     models = config.Settings().models
     assert len({m.id for m in models}) == len(models)
