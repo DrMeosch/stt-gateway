@@ -7,6 +7,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from stt_gateway.audio import RATE
 from stt_gateway.config import LANGUAGE_NAMES, Model
 from stt_gateway.server import RESEND_SHIFT
 
@@ -283,12 +284,76 @@ async def test_word_timestamps_are_refused_for_a_model_without_word_times(gatewa
     assert (r.status_code, r.json()["text"]) == (200, " ".join(names))
 
 
-async def test_a_piece_of_a_model_without_word_times_that_comes_back_empty_is_sent_once_more(gateway_factory):
+@pytest.mark.parametrize("how", ["silent", "error"])
+async def test_a_piece_of_a_model_without_word_times_is_sent_once_more_after_silence(gateway_factory, how):
     g = gateway_factory(models=MODELS)
-    g.steer(fail={"1": "silent"})
-    samples, names = words()
+    g.steer(fail={"2": how})
+    samples, names = words(30, 22.0)
+    r = await g.transcribe(samples, model=UNTIMED.id, response_format="verbose_json")
+    assert (r.status_code, r.json()["text"]) == (200, " ".join(names))
+    whole, piece, again = requests(g)
+    assert (whole + piece, again) == (len(samples), piece + RESEND_SHIFT)
+    # The silence shifts no times: the segments still meet where the pieces do.
+    times = [(x["start"], x["end"]) for x in r.json()["segments"]]
+    assert times == [(0.0, whole / RATE), (whole / RATE, 22.0)]
+
+
+@pytest.mark.parametrize("first", ["silent", "error"])
+@pytest.mark.parametrize("second", ["silent", "error"])
+async def test_a_piece_of_a_model_without_word_times_without_words_twice_is_sent_in_halves(
+    gateway_factory, first, second
+):
+    g = gateway_factory(models=MODELS)
+    g.steer(fail={"1": first, "2": second, "3": "error"})  # the first half, too, gets a second try
+    samples, names = words(15, 11.0)
+    r = await g.transcribe(samples, model=UNTIMED.id, response_format="verbose_json")
+    assert (r.status_code, r.json()["text"]) == (200, " ".join(names))  # no word is cut or lost
+    _, _, half, again, rest = requests(g)
+    assert (half + rest, again) == (len(samples), half + RESEND_SHIFT)
+    assert [(x["start"], x["end"]) for x in r.json()["segments"]] == [(0.0, 11.0)]
+
+
+async def test_a_part_that_still_gives_no_words_is_cut_again(gateway_factory):
+    g = gateway_factory(models=MODELS)
+    g.steer(fail={"1": "error", "2": "silent", "3": "error", "4": "error"})
+    # The quietest places are the gaps: at 5.6 s, and at 2.4 s in the first half.
+    samples, names = speech([(0.2, 2.4), (2.8, 5.6), (6.0, 9.0), (9.3, 11.8)], 12.0)
     r = await g.transcribe(samples, model=UNTIMED.id)
     assert (r.status_code, r.json()["text"]) == (200, " ".join(names))
+    _, _, half, _, quarter, other_quarter, rest = requests(g)
+    assert (quarter + other_quarter, half + rest) == (half, len(samples))
+
+
+async def test_a_part_too_short_to_cut_that_fails_twice_fails_the_whole_request_clearly(gateway_factory):
+    g = gateway_factory(models=MODELS)
+    g.steer(fail={str(n): "error" for n in range(1, 20)})
+    samples, _ = words(15, 11.0)
+    r = await g.transcribe(samples, model=UNTIMED.id, response_format="verbose_json")
+    assert (r.status_code, r.json()["error"]["code"]) == (502, "transcription_failed")
+    assert list(r.json()) == ["error"]  # no partial transcript
+    assert "piece 1 of 1" in r.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("how", ["cannot start", "hangs"])
+async def test_an_engine_that_cannot_start_or_hangs_is_not_answered_by_cutting(gateway_factory, how):
+    g = gateway_factory(models=MODELS, piece_timeout=1.0)
+    if how == "hangs":
+        g.steer(fail={"1": "hang", "2": "hang"})
+    else:
+        g.steer(fail_start=True)
+    samples, _ = words(15, 11.0)  # long enough to be cut
+    r = await g.transcribe(samples, model=UNTIMED.id)
+    assert (r.status_code, r.json()["error"]["code"]) == (502, "transcription_failed")
+    assert len(g.events("start")) == 2
+    assert len(requests(g)) == (2 if how == "hangs" else 0)
+
+
+@pytest.mark.parametrize(("how", "status"), [("silent", 200), ("error", 502)])
+async def test_a_short_piece_is_not_cut_in_halves(gateway_factory, how, status):
+    g = gateway_factory(models=MODELS)
+    g.steer(fail={"1": how, "2": how})
+    samples, _ = words()
+    assert (await g.transcribe(samples, model=UNTIMED.id)).status_code == status
     assert len(requests(g)) == 2
 
 
@@ -299,5 +364,5 @@ async def test_each_model_is_warmed_up_with_its_own_longest_request(gateway_fact
         assert (await g.transcribe(samples, model=model.id)).status_code == 200
     timed, untimed = (e["samples"] for e in g.events("warm_up"))
     assert timed == s(g.settings.piece_max) + 2 * s(g.settings.piece_context)
-    # Without context, the longest request is the longest piece sent once more with silence added.
+    # Without context, the longest request is the longest piece sent once more after silence.
     assert untimed == s(g.settings.piece_max) + RESEND_SHIFT

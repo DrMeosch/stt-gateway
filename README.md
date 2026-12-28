@@ -1,7 +1,7 @@
 # stt-gateway
 
 An OpenAI-compatible speech-to-text service for English, German, Russian, French and Spanish. It takes one ordinary
-upload of any length up to 2 hours, cuts it into pieces of about 12 seconds at pauses, and has each piece transcribed
+upload of any length up to 8 hours, cuts it into pieces of about 12 seconds at pauses, and has each piece transcribed
 by a local speech model run by [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), on an NVIDIA GPU or
 on the CPU. It has no authentication of its own: run it behind a proxy or API gateway that authenticates the callers
 (see [Security](#security)).
@@ -107,6 +107,7 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
    context; see [German](#german). Now and then a model hears nothing at all in a piece of speech, depending on the
    exact length of the request; a piece that comes back without words although Silero VAD finds speech in it is
    sent once more, half a second shorter (with half a second of silence added instead when it ends with the audio).
+   For Canary see step 6.
 4. Starts the engine with the request's model on the first request and stops it after 10 minutes without one, so
    no model holds memory while nothing is transcribed (see [Models](#models)). Right after each start it sends the
    engine one request of quiet noise, as long as the longest request the model is ever sent (see
@@ -118,9 +119,14 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
 5. Transcribes one request at a time. Another request that arrives meanwhile is refused at once with HTTP 429 and a
    `Retry-After` header; the caller retries, or goes to another instance.
 6. If a piece fails (the engine crashes, errs, hangs or gives an answer without its text and words), restarts the
-   engine with the same model and sends that piece once more. If it fails again, the whole request fails with an
-   error naming the piece; there is never a partial transcript.
-7. Refuses audio longer than 2 hours.
+   engine with the same model and sends that piece once more. Canary gives an
+   error for some pieces in which a word is said several times in a row ("Ja. Ja. Ja. Ja."), and gives it again for
+   the same audio. So a Canary piece that fails, or comes back without words although it holds speech, is sent again
+   with half a second of silence before it. If that gives no words either, it is cut in two at the quietest place
+   near its middle and each part sent in the same way, cut again if need be while it is 5 s or longer. An engine
+   that does not start or does not answer is not helped by cutting, so then nothing is cut. If a piece
+   still fails, the whole request fails with an error naming the piece; there is never a partial transcript.
+7. Refuses audio longer than 8 hours.
 
 ## Cleaning the transcript
 
@@ -246,9 +252,9 @@ Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`:
 | 400 | `model_not_found` | `model` names no model of the gateway; the message lists them. There is no fallback to another model |
 | 400 | `unsupported_language` | the model does not transcribe the `language` asked for, or, for `auto`, the one spoken; the message contains "does not transcribe the language" and lists those it does |
 | 400 | `unsupported_timestamp_granularity` | word timestamps (`verbose_json` with `timestamp_granularities[]=word`) from a model that does not time its words, or from `auto` |
-| 400 | `audio_too_long` | more than 2 hours of audio |
+| 400 | `audio_too_long` | more than 8 hours of audio |
 | 429 | `busy` | another request is being transcribed; see `Retry-After` |
-| 502 | `transcription_failed` | a piece failed twice, the engine did not start (twice), or the language could not be heard (twice) |
+| 502 | `transcription_failed` | a piece could not be transcribed although it was tried again (see [What it does with a request](#what-it-does-with-a-request), step 6), the engine did not start (twice), or the language could not be heard (twice) |
 
 `verbose_json` names the language transcribed (`english`, `german`, `russian`, `spanish` or `french`).
 
@@ -259,7 +265,7 @@ Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`:
 
 The decided values are fixed in [`stt_gateway/config.py`](stt_gateway/config.py): pieces of target 12 s, at most
 15 s, at least 5 s, with 2 s of context; 10 minutes idle before the engine stops; the models and their languages;
-uploads up to 2 hours; the filler sounds removed and the doubles kept. Only the deployment settings below are read
+uploads up to 8 hours; the filler sounds removed and the doubles kept. Only the deployment settings below are read
 from environment variables; an unset or empty one keeps its default.
 
 | Variable | Effect |
@@ -350,6 +356,10 @@ later. This leaves about 0.9 GB of a 2 GB card to a second GPU service, such as 
 
 Speed on that CPU, in seconds per second of audio (measured): Parakeet 0.51, Canary 0.65, GigaAM 0.39.
 
+The gateway holds the whole decoded recording in memory, about 0.12 GB per hour. Measured with an English podcast of
+7.9 hours and the model `auto` on 8 cores of a busy amd64 machine without a GPU: 3 hours and 35 minutes, and at most
+1.7 GB for the gateway and the engine together. The service is busy for that long and answers others with 429.
+
 ## Development
 
 The code is Python (`stt_gateway/`); its dependencies are pinned with hashes in `requirements.txt`, generated from
@@ -389,7 +399,7 @@ run it anywhere else, know that:
   private network only, as in the examples above.
 - It transcribes **one request at a time**; every other request gets HTTP 429 meanwhile, so a single slow or large
   upload holds the service for everyone.
-- It sets **no limit on the size of an upload**. The 2-hour limit applies to the decoded audio; the upload itself is
+- It sets **no limit on the size of an upload**. The 8-hour limit applies to the decoded audio; the upload itself is
   stored in the container's `/tmp` first. Limit the request body size in the proxy in front of it.
 - It decodes untrusted uploads with ffmpeg. The image's ffmpeg is reduced to audio decoders and local files, and the
   container runs as an unprivileged user and holds no secrets, but keep the image up to date.

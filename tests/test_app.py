@@ -2,12 +2,14 @@ import asyncio
 import io
 import os
 import subprocess
+import threading
 import time
 import wave
 
 import numpy as np
 import pytest
 
+from stt_gateway import cleanup, pieces
 from stt_gateway.config import AUTO
 from stt_gateway.server import RESEND_SHIFT
 
@@ -438,3 +440,24 @@ async def test_model_list_does_not_start_the_server_or_get_refused_while_busy(ga
     assert model_list.status_code == 200
     assert (await first).status_code == 200
     assert len(g.events("start")) == 1
+
+
+@pytest.mark.parametrize(("module", "step"), [(pieces, "plan"), (cleanup, "clean")])
+async def test_others_are_answered_during_the_slow_steps_of_long_audio(gateway_factory, monkeypatch, module, step):
+    g = gateway_factory()
+    began, go_on = threading.Event(), threading.Event()
+    real = getattr(module, step)
+
+    def slow(*args):
+        began.set()
+        assert go_on.wait(10), "nobody else was answered meanwhile"
+        return real(*args)
+
+    monkeypatch.setattr(module, step, slow)
+    samples, _, _ = talk(50.0)
+    first = asyncio.create_task(g.transcribe(samples))
+    assert await asyncio.to_thread(began.wait, 20)
+    assert (await g.client.get("/health")).status_code == 200
+    assert (await g.transcribe(samples)).status_code == 429
+    go_on.set()
+    assert (await first).status_code == 200

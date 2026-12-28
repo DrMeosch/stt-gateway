@@ -26,7 +26,8 @@ WARM_UP_NOISE = 30.0  # loudness of the warm-up's noise: standard deviation in 1
 EXIT_GRACE = 1.0  # seconds to see whether the engine exited after a failed warm-up
 # The engine now and then hears nothing at all in a request of speech, depending on the request's exact length
 # to a hundredth of a second; a piece that came back without words although it holds speech is sent once more, this
-# much shorter or longer (see transcribe.resend).
+# much shorter or longer (see transcribe.resend). A model that does not time its words gets this much silence before
+# a piece that failed or came back without words (see transcribe.after_silence).
 RESEND_SHIFT = round(0.5 * RATE)
 
 
@@ -38,7 +39,7 @@ def context(settings: Settings, model: Model) -> int:
 
 def longest_request(settings: Settings, model: Model) -> int:
     """The most samples ever sent to the engine at once for `model`: the longest piece with its context, or, without
-    context, with the silence added to a piece sent once more."""
+    context, with the silence before a piece sent once more."""
     piece = round(settings.piece_max * RATE)
     return piece + (2 * context(settings, model) if model.word_times else RESEND_SHIFT)
 
@@ -53,6 +54,10 @@ class Heard(NamedTuple):
 
 class ServerError(Exception):
     """The engine did not start or did not transcribe a piece."""
+
+
+class StartFailed(ServerError):
+    """The engine did not start."""
 
 
 class NoAnswer(ServerError):
@@ -101,14 +106,14 @@ class EngineServer:
         try:
             self._process = await asyncio.create_subprocess_exec(*args, env=env)
         except OSError as e:
-            raise ServerError(f"the engine could not be started: {e}") from None
+            raise StartFailed(f"the engine could not be started: {e}") from None
         self._model = model
         deadline = began + s.start_timeout
         while True:
             if self._process.returncode is not None:
                 code = self._process.returncode
                 self._process = None
-                raise ServerError(f"the engine exited with code {code} while starting (see the gateway log)")
+                raise StartFailed(f"the engine exited with code {code} while starting (see the gateway log)")
             try:
                 if (await self._client.get("/health", timeout=2.0)).status_code == 200:
                     break
@@ -116,7 +121,7 @@ class EngineServer:
                 pass
             if time.monotonic() > deadline:
                 await self.stop()
-                raise ServerError(f"the engine did not answer within {s.start_timeout:g} s of its start")
+                raise StartFailed(f"the engine did not answer within {s.start_timeout:g} s of its start")
             await asyncio.sleep(0.2)
         log.info("the engine is ready with %s after %.1f s", model.id, time.monotonic() - began)
 
