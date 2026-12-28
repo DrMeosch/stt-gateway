@@ -31,7 +31,11 @@ FORMATS = ("json", "text", "verbose_json")
 
 
 def error(status: int, message: str, kind: str, code: str, headers: dict[str, str] | None = None) -> JSONResponse:
-    """An error in OpenAI's shape."""
+    """An error in OpenAI's shape. A refusal (4xx) is logged with its reason, a failure (5xx) where it happens."""
+    if status < 500:
+        # The message can quote the caller or ffmpeg: %r keeps it on one line, the precision keeps that line short.
+        level = logging.INFO if status == 429 else logging.WARNING
+        log.log(level, "refused with %d %s: %.1000r", status, code, message)
     body = {"error": {"message": message, "type": kind, "code": code}}
     return JSONResponse(body, status_code=status, headers=headers)
 
