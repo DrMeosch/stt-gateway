@@ -283,13 +283,14 @@ async def test_word_timestamps_are_refused_for_a_model_without_word_times(gatewa
     assert (r.status_code, r.json()["text"]) == (200, " ".join(names))
 
 
-async def test_a_piece_of_a_model_without_word_times_that_comes_back_empty_is_sent_once_more(gateway_factory):
+@pytest.mark.parametrize("how", ["silent", "error"])
+async def test_a_piece_of_a_model_without_word_times_is_sent_once_more_with_silence_added(gateway_factory, how):
     g = gateway_factory(models=MODELS)
-    g.steer(fail={"1": "silent"})
+    g.steer(fail={"1": how})
     samples, names = words()
     r = await g.transcribe(samples, model=UNTIMED.id)
     assert (r.status_code, r.json()["text"]) == (200, " ".join(names))
-    assert len(requests(g)) == 2
+    assert requests(g) == [len(samples), len(samples) + RESEND_SHIFT]
 
 
 async def test_each_model_is_warmed_up_with_its_own_longest_request(gateway_factory):

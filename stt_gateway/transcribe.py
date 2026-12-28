@@ -101,10 +101,10 @@ class Transcriber:
             if end - start > longest:  # never: plan() keeps every piece within the maximum
                 raise RuntimeError(f"piece {piece} with its context is longer than the longest request")
             sent = time.monotonic()
-            heard = await self._piece(audio.wav(samples[start:end]), model, language, number, len(planned), piece)
+            changed = resend(samples, start, end, piece)
+            heard = await self._piece(samples[start:end], changed, model, language, number, len(planned), piece)
             kept = pieces.own_words(piece_words(heard, model, piece), start, piece, total)
             if not kept and await asyncio.to_thread(self._vad, samples[piece[0] : piece[1]]):
-                request = resend(samples, start, end, piece)
                 log.warning(
                     "piece %d of %d (%.1f-%.1f s) holds speech but came back without words; sending it once more, "
                     "%.1f s instead of %.1f s long",
@@ -112,10 +112,10 @@ class Transcriber:
                     len(planned),
                     seconds(piece[0]),
                     seconds(piece[1]),
-                    seconds(len(request)),
+                    seconds(len(changed)),
                     seconds(end - start),
                 )
-                heard = await self._piece(audio.wav(request), model, language, number, len(planned), piece)
+                heard = await self._piece(changed, changed, model, language, number, len(planned), piece)
                 kept = pieces.own_words(piece_words(heard, model, piece), start, piece, total)
             log.info(
                 "piece %d of %d (%.1f-%.1f s): %d words in %.1f s",
@@ -155,16 +155,25 @@ class Transcriber:
         return words, segments
 
     async def _piece(
-        self, wav: bytes, model: Model, language: str | None, number: int, count: int, piece: tuple[int, int]
+        self,
+        request: np.ndarray,
+        again: np.ndarray,
+        model: Model,
+        language: str | None,
+        number: int,
+        count: int,
+        piece: tuple[int, int],
     ) -> Heard:
-        """What the engine hears in a piece; after a failure, the engine is restarted and the piece sent once more."""
+        """What the engine hears in a piece's `request`; after a failure, the engine is restarted and sent `again`.
+        That is best not the same audio: Canary takes a word said several times in a row for a decoder that repeats
+        itself and gives an error, each time for the same audio, but seldom for audio of another length."""
         try:
-            return await self._server.transcribe(wav, model, language)
+            return await self._server.transcribe(audio.wav(request), model, language)
         except ServerError as first:
             log.warning("piece %d of %d failed, restarting the engine and redoing it: %s", number, count, first)
         await self._server.stop()
         try:
-            return await self._server.transcribe(wav, model, language)
+            return await self._server.transcribe(audio.wav(again), model, language)
         except ServerError as second:
             where = f"{seconds(piece[0]):.1f}-{seconds(piece[1]):.1f} s"
             raise TranscriptionFailed(
@@ -193,9 +202,10 @@ def text_words(text: str) -> list[str]:
 
 
 def resend(samples: np.ndarray, start: int, end: int, piece: tuple[int, int]) -> np.ndarray:
-    """The request for a piece sent once more: the audio from `start` to `end` without the last RESEND_SHIFT samples
-    of its context after the piece, or, when it has less context than that after it (it ends with the audio), with
-    RESEND_SHIFT samples of silence added. It starts where it did, so the word times stay the same."""
+    """The request for a piece sent once more, because it failed or came back without words: the audio from `start`
+    to `end` without the last RESEND_SHIFT samples of its context after the piece, or, when it has less context than
+    that after it (it ends with the audio, or the model hears it alone), with RESEND_SHIFT samples of silence added.
+    It starts where it did, so the word times stay the same."""
     if end - piece[1] >= RESEND_SHIFT:
         return samples[start : end - RESEND_SHIFT]
     return np.concatenate([samples[start:end], np.zeros(RESEND_SHIFT, dtype=samples.dtype)])

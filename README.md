@@ -118,8 +118,10 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
 5. Transcribes one request at a time. Another request that arrives meanwhile is refused at once with HTTP 429 and a
    `Retry-After` header; the caller retries, or goes to another instance.
 6. If a piece fails (the engine crashes, errs, hangs or gives an answer without its text and words), restarts the
-   engine with the same model and sends that piece once more. If it fails again, the whole request fails with an
-   error naming the piece; there is never a partial transcript.
+   engine with the same model and sends that piece once more, with its length changed as in step 3: Canary gives an
+   error for some pieces in which a word is said several times in a row ("Ja. Ja. Ja. Ja."), and the same audio would
+   only give it again. If it fails again, the whole request fails with an error naming the piece; there is
+   never a partial transcript.
 7. Refuses audio longer than 8 hours.
 
 ## Cleaning the transcript

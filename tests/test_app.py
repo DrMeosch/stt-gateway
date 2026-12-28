@@ -215,7 +215,7 @@ async def test_a_failed_piece_is_redone_once_after_a_restart(gateway_factory, ho
     assert r.json() == {"text": " ".join(names)}
     sent = requests(g)
     assert len(sent) == 5
-    assert sent[1] == sent[2]  # the failed piece, again
+    assert sent[2] == sent[1] - RESEND_SHIFT  # the failed piece again, not the same audio
     assert len(g.events("start")) == 2
     assert len(g.events("warm_up")) == 2
 

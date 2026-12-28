@@ -25,8 +25,8 @@ STOP_GRACE = 10.0  # seconds between SIGTERM and SIGKILL
 WARM_UP_NOISE = 30.0  # loudness of the warm-up's noise: standard deviation in 16-bit sample values, about -60 dBFS
 EXIT_GRACE = 1.0  # seconds to see whether the engine exited after a failed warm-up
 # The engine now and then hears nothing at all in a request of speech, depending on the request's exact length
-# to a hundredth of a second; a piece that came back without words although it holds speech is sent once more, this
-# much shorter or longer (see transcribe.resend).
+# to a hundredth of a second; a piece that failed, or came back without words although it holds speech, is sent once
+# more, this much shorter or longer (see transcribe.resend).
 RESEND_SHIFT = round(0.5 * RATE)
 
 
