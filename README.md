@@ -119,11 +119,12 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
 5. Transcribes one request at a time. Another request that arrives meanwhile is refused at once with HTTP 429 and a
    `Retry-After` header; the caller retries, or goes to another instance.
 6. If a piece fails (the engine crashes, errs, hangs or gives an answer without its text and words), restarts the
-   engine with the same model and sends that piece once more, with its length changed as in step 3. Canary gives an
+   engine with the same model and sends that piece once more. Canary gives an
    error for some pieces in which a word is said several times in a row ("Ja. Ja. Ja. Ja."), and gives it again for
    the same audio. So a Canary piece that fails, or comes back without words although it holds speech, is sent again
    with half a second of silence before it. If that gives no words either, it is cut in two at the quietest place
-   near its middle and each part sent in the same way, cut again if need be while it is 5 s or longer. If a piece
+   near its middle and each part sent in the same way, cut again if need be while it is 5 s or longer. An engine
+   that does not start or does not answer is not helped by cutting, so then nothing is cut. If a piece
    still fails, the whole request fails with an error naming the piece; there is never a partial transcript.
 7. Refuses audio longer than 8 hours.
 
@@ -253,7 +254,7 @@ Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`:
 | 400 | `unsupported_timestamp_granularity` | word timestamps (`verbose_json` with `timestamp_granularities[]=word`) from a model that does not time its words, or from `auto` |
 | 400 | `audio_too_long` | more than 8 hours of audio |
 | 429 | `busy` | another request is being transcribed; see `Retry-After` |
-| 502 | `transcription_failed` | a piece failed twice, the engine did not start (twice), or the language could not be heard (twice) |
+| 502 | `transcription_failed` | a piece could not be transcribed although it was tried again (see [What it does with a request](#what-it-does-with-a-request), step 6), the engine did not start (twice), or the language could not be heard (twice) |
 
 `verbose_json` names the language transcribed (`english`, `german`, `russian`, `spanish` or `french`).
 

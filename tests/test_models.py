@@ -334,6 +334,20 @@ async def test_a_part_too_short_to_cut_that_fails_twice_fails_the_whole_request_
     assert "piece 1 of 1" in r.json()["error"]["message"]
 
 
+@pytest.mark.parametrize("how", ["cannot start", "hangs"])
+async def test_an_engine_that_cannot_start_or_hangs_is_not_answered_by_cutting(gateway_factory, how):
+    g = gateway_factory(models=MODELS, piece_timeout=1.0)
+    if how == "hangs":
+        g.steer(fail={"1": "hang", "2": "hang"})
+    else:
+        g.steer(fail_start=True)
+    samples, _ = words(15, 11.0)  # long enough to be cut
+    r = await g.transcribe(samples, model=UNTIMED.id)
+    assert (r.status_code, r.json()["error"]["code"]) == (502, "transcription_failed")
+    assert len(g.events("start")) == 2
+    assert len(requests(g)) == (2 if how == "hangs" else 0)
+
+
 @pytest.mark.parametrize(("how", "status"), [("silent", 200), ("error", 502)])
 async def test_a_short_piece_is_not_cut_in_halves(gateway_factory, how, status):
     g = gateway_factory(models=MODELS)
