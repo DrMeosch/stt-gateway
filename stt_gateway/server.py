@@ -26,7 +26,7 @@ WARM_UP_NOISE = 30.0  # loudness of the warm-up's noise: standard deviation in 1
 EXIT_GRACE = 1.0  # seconds to see whether the engine exited after a failed warm-up
 # The engine now and then hears nothing at all in a request of speech, depending on the request's exact length
 # to a hundredth of a second; a piece that failed, or came back without words although it holds speech, is sent once
-# more, this much shorter or longer (see transcribe.resend).
+# more, this much shorter or longer (see transcribe.resend and after_silence).
 RESEND_SHIFT = round(0.5 * RATE)
 
 
@@ -38,7 +38,7 @@ def context(settings: Settings, model: Model) -> int:
 
 def longest_request(settings: Settings, model: Model) -> int:
     """The most samples ever sent to the engine at once for `model`: the longest piece with its context, or, without
-    context, with the silence added to a piece sent once more."""
+    context, with the silence before a piece sent once more."""
     piece = round(settings.piece_max * RATE)
     return piece + (2 * context(settings, model) if model.word_times else RESEND_SHIFT)
 

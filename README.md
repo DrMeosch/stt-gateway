@@ -107,6 +107,7 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
    context; see [German](#german). Now and then a model hears nothing at all in a piece of speech, depending on the
    exact length of the request; a piece that comes back without words although Silero VAD finds speech in it is
    sent once more, half a second shorter (with half a second of silence added instead when it ends with the audio).
+   For Canary see step 6.
 4. Starts the engine with the request's model on the first request and stops it after 10 minutes without one, so
    no model holds memory while nothing is transcribed (see [Models](#models)). Right after each start it sends the
    engine one request of quiet noise, as long as the longest request the model is ever sent (see
@@ -118,10 +119,12 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
 5. Transcribes one request at a time. Another request that arrives meanwhile is refused at once with HTTP 429 and a
    `Retry-After` header; the caller retries, or goes to another instance.
 6. If a piece fails (the engine crashes, errs, hangs or gives an answer without its text and words), restarts the
-   engine with the same model and sends that piece once more, with its length changed as in step 3: Canary gives an
-   error for some pieces in which a word is said several times in a row ("Ja. Ja. Ja. Ja."), and the same audio would
-   only give it again. If it fails again, the whole request fails with an error naming the piece; there is
-   never a partial transcript.
+   engine with the same model and sends that piece once more, with its length changed as in step 3. Canary gives an
+   error for some pieces in which a word is said several times in a row ("Ja. Ja. Ja. Ja."), and gives it again for
+   the same audio. So a Canary piece that fails, or comes back without words although it holds speech, is sent again
+   with half a second of silence before it. If that gives no words either, it is cut in two at the quietest place
+   near its middle and each part sent in the same way, cut again if need be while it is 5 s or longer. If a piece
+   still fails, the whole request fails with an error naming the piece; there is never a partial transcript.
 7. Refuses audio longer than 8 hours.
 
 ## Cleaning the transcript
@@ -351,6 +354,10 @@ later. This leaves about 0.9 GB of a 2 GB card to a second GPU service, such as 
 (1.05 GB of weights, about 1.45 GB in all) would leave about half a gigabyte less.
 
 Speed on that CPU, in seconds per second of audio (measured): Parakeet 0.51, Canary 0.65, GigaAM 0.39.
+
+The gateway holds the whole decoded recording in memory, about 0.12 GB per hour. Measured with an English podcast of
+7.9 hours and the model `auto` on 8 cores of a busy amd64 machine without a GPU: 3 hours and 35 minutes, and at most
+1.7 GB for the gateway and the engine together. The service is busy for that long and answers others with 429.
 
 ## Development
 
