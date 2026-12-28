@@ -90,7 +90,8 @@ class Transcriber:
         total = len(samples)
         began = time.monotonic()
         found = pieces.pauses(await asyncio.to_thread(self._vad, samples)) if total > self._cuts.target else []
-        planned = pieces.plan(total, found, self._cuts)
+        # Planning and cleaning hours of audio take seconds; in a thread, other requests get their answer meanwhile.
+        planned = await asyncio.to_thread(pieces.plan, total, found, self._cuts)
         log.info("%.1f s of audio; pieces: %d; pauses found: %d", seconds(total), len(planned), len(found))
         around = context(self._settings, model)
         longest = longest_request(self._settings, model)
@@ -127,7 +128,7 @@ class Transcriber:
             )
             owned.append((piece, kept))
         log.info("transcribed %.1f s of audio in %.1f s", seconds(total), time.monotonic() - began)
-        words, segments = self._clean(owned, model)
+        words, segments = await asyncio.to_thread(self._clean, owned, model)
         return Transcript(duration=round(seconds(total), 3), words=words, segments=segments)
 
     def _clean(self, owned: list[tuple[tuple[int, int], list[Word]]], model: Model) -> tuple[list[Word], list[Segment]]:

@@ -108,7 +108,7 @@ class Settings:
     repeat_min: int = 2
     keep_doubles: tuple[str, ...] = ("had", "that", "is", "on", "in")
     # Longest upload accepted, in seconds of audio.
-    max_audio: float = 7200.0
+    max_audio: float = 28800.0
     # Retry-After of the 429 answer sent while another request is being transcribed, in seconds.
     retry_after: int = 5
     # Longest wait for the engine to start (and load its model), and for one piece to be transcribed or the language

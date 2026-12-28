@@ -1,7 +1,7 @@
 # stt-gateway
 
 An OpenAI-compatible speech-to-text service for English, German, Russian, French and Spanish. It takes one ordinary
-upload of any length up to 2 hours, cuts it into pieces of about 12 seconds at pauses, and has each piece transcribed
+upload of any length up to 8 hours, cuts it into pieces of about 12 seconds at pauses, and has each piece transcribed
 by a local speech model run by [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), on an NVIDIA GPU or
 on the CPU. It has no authentication of its own: run it behind a proxy or API gateway that authenticates the callers
 (see [Security](#security)).
@@ -120,7 +120,7 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
 6. If a piece fails (the engine crashes, errs, hangs or gives an answer without its text and words), restarts the
    engine with the same model and sends that piece once more. If it fails again, the whole request fails with an
    error naming the piece; there is never a partial transcript.
-7. Refuses audio longer than 2 hours.
+7. Refuses audio longer than 8 hours.
 
 ## Cleaning the transcript
 
@@ -246,7 +246,7 @@ Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`:
 | 400 | `model_not_found` | `model` names no model of the gateway; the message lists them. There is no fallback to another model |
 | 400 | `unsupported_language` | the model does not transcribe the `language` asked for, or, for `auto`, the one spoken; the message contains "does not transcribe the language" and lists those it does |
 | 400 | `unsupported_timestamp_granularity` | word timestamps (`verbose_json` with `timestamp_granularities[]=word`) from a model that does not time its words, or from `auto` |
-| 400 | `audio_too_long` | more than 2 hours of audio |
+| 400 | `audio_too_long` | more than 8 hours of audio |
 | 429 | `busy` | another request is being transcribed; see `Retry-After` |
 | 502 | `transcription_failed` | a piece failed twice, the engine did not start (twice), or the language could not be heard (twice) |
 
@@ -259,7 +259,7 @@ Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`:
 
 The decided values are fixed in [`stt_gateway/config.py`](stt_gateway/config.py): pieces of target 12 s, at most
 15 s, at least 5 s, with 2 s of context; 10 minutes idle before the engine stops; the models and their languages;
-uploads up to 2 hours; the filler sounds removed and the doubles kept. Only the deployment settings below are read
+uploads up to 8 hours; the filler sounds removed and the doubles kept. Only the deployment settings below are read
 from environment variables; an unset or empty one keeps its default.
 
 | Variable | Effect |
@@ -389,7 +389,7 @@ run it anywhere else, know that:
   private network only, as in the examples above.
 - It transcribes **one request at a time**; every other request gets HTTP 429 meanwhile, so a single slow or large
   upload holds the service for everyone.
-- It sets **no limit on the size of an upload**. The 2-hour limit applies to the decoded audio; the upload itself is
+- It sets **no limit on the size of an upload**. The 8-hour limit applies to the decoded audio; the upload itself is
   stored in the container's `/tmp` first. Limit the request body size in the proxy in front of it.
 - It decodes untrusted uploads with ffmpeg. The image's ffmpeg is reduced to audio decoders and local files, and the
   container runs as an unprivileged user and holds no secrets, but keep the image up to date.
