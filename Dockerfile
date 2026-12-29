@@ -6,7 +6,7 @@
 #     docker buildx build --build-arg VARIANT=cuda .
 # The `test` target runs the tests in the image: docker buildx build --target test . (the tests need no GPU)
 #
-# The gateway is the container's main process; it starts the speech engine (transcribe.cpp, one process for the
+# The gateway is the container's main process; it starts the speech engine (transcribe.cpp, one process for each
 # model in use) itself. The speech models and the VAD model are part of the image (checked against their SHA-256),
 # so a container needs no download and no volume.
 # The licences of the gateway and of everything the image adds to its base image are under

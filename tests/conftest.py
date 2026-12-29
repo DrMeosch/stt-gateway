@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -25,10 +26,16 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def free_ports(count: int) -> int:
+    """The first of `count` free ports in a row."""
+    while True:
+        with contextlib.ExitStack() as stack, contextlib.suppress(OSError, OverflowError):
+            first = stack.enter_context(socket.socket())
+            first.bind(("127.0.0.1", 0))
+            port = first.getsockname()[1]
+            for i in range(1, count):
+                stack.enter_context(socket.socket()).bind(("127.0.0.1", port + i))
+            return port
 
 
 def s(seconds: float) -> int:
@@ -80,7 +87,7 @@ class Gateway:
 
     @property
     def running(self) -> bool:
-        return self.app.state.server.running
+        return self.app.state.engines.running
 
     async def transcribe(self, samples: np.ndarray, **fields: str | list[str]) -> httpx.Response:
         return await self.client.post("/v1/audio/transcriptions", files={"file": ("a.wav", wav(samples))}, data=fields)
@@ -101,7 +108,7 @@ async def gateway_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> As
         fake = {
             "engine": str(launcher),
             "model_dir": "/models",
-            "engine_port": free_port(),
+            "engine_port": free_ports(len(overrides.get("models", config.MODELS))),
             "start_timeout": 20.0,
             "piece_timeout": 10.0,
             # Piece sizes of the tests' own, not the configured ones.
@@ -120,4 +127,4 @@ async def gateway_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> As
     yield make
     for gateway in made:
         await gateway.client.aclose()
-        await gateway.app.state.server.close()
+        await gateway.app.state.engines.close()

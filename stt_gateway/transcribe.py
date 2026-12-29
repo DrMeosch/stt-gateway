@@ -16,7 +16,8 @@ from .language import Vad
 from .pieces import Word
 from .server import (
     RESEND_SHIFT,
-    EngineServer,
+    Engine,
+    Engines,
     Heard,
     NoAnswer,
     ServerError,
@@ -55,9 +56,9 @@ def seconds(samples: int) -> float:
 
 
 class Transcriber:
-    def __init__(self, settings: Settings, server: EngineServer, vad: Vad) -> None:
+    def __init__(self, settings: Settings, engines: Engines, vad: Vad) -> None:
         self._settings = settings
-        self._server = server
+        self._engines = engines
         self._vad = vad
         self._cuts = pieces.Cuts(
             target=round(settings.piece_target * RATE),
@@ -77,11 +78,11 @@ class Transcriber:
             heard = np.pad(heard, (0, RATE - len(heard)))
         wav = audio.wav(heard)
         try:
-            places = await self._server.identify(wav, language.PLACE)
+            places = await self._engines.identify(wav, language.PLACE)
         except ServerError as first:
             log.warning("naming the language failed, trying once more: %s", first)
             try:
-                places = await self._server.identify(wav, language.PLACE)
+                places = await self._engines.identify(wav, language.PLACE)
             except ServerError as second:
                 raise TranscriptionFailed(f"the language could not be heard, twice; last error: {second}") from None
         code, share = language.decide(places, [speech for _, speech in found], self._settings.languages)
@@ -94,14 +95,33 @@ class Transcriber:
         )
         return code
 
-    async def __call__(self, samples: np.ndarray, model: Model, language: str | None) -> Transcript:
-        """The transcript of 16 kHz `samples` heard by `model`, which is told `language` unless it is None."""
+    async def __call__(
+        self, samples: np.ndarray, model: Model, language: str | None, beside: bool = False
+    ) -> Transcript:
+        """The transcript of 16 kHz `samples` heard by `model`, which is told `language` unless it is None. `beside`:
+        see Engines.use."""
         total = len(samples)
         began = time.monotonic()
         found = pieces.pauses(await asyncio.to_thread(self._vad, samples)) if total > self._cuts.target else []
         # Planning and cleaning hours of audio take seconds; in a thread, other requests get their answer meanwhile.
         planned = await asyncio.to_thread(pieces.plan, total, found, self._cuts)
         log.info("%.1f s of audio; pieces: %d; pauses found: %d", seconds(total), len(planned), len(found))
+        async with self._engines.use(model, beside) as engine:
+            owned = await self._pieces(samples, planned, model, engine, language)
+        log.info("transcribed %.1f s of audio in %.1f s", seconds(total), time.monotonic() - began)
+        words, segments = await asyncio.to_thread(self._clean, owned, model)
+        return Transcript(duration=round(seconds(total), 3), words=words, segments=segments)
+
+    async def _pieces(
+        self,
+        samples: np.ndarray,
+        planned: list[tuple[int, int]],
+        model: Model,
+        engine: Engine,
+        language: str | None,
+    ) -> list[tuple[tuple[int, int], list[Word]]]:
+        """The words of each piece."""
+        total = len(samples)
         around = context(self._settings, model)
         longest = longest_request(self._settings, model)
         owned: list[tuple[tuple[int, int], list[Word]]] = []
@@ -112,12 +132,12 @@ class Transcriber:
             sent = time.monotonic()
             name = f"piece {number} of {len(planned)} ({seconds(piece[0]):.1f}-{seconds(piece[1]):.1f} s)"
             if model.word_times:
-                kept = await self._timed(samples, start, end, piece, model, language, name)
+                kept = await self._timed(samples, start, end, piece, engine, language, name)
             else:
                 # All the words of a piece span the whole of it: the model does not time them.
                 times = round(seconds(piece[0]), 3), round(seconds(piece[1]), 3)
                 try:
-                    texts = await self._untimed(samples[start:end], model, language, name)
+                    texts = await self._untimed(samples[start:end], engine, language, name)
                 except ServerError as e:
                     raise TranscriptionFailed(
                         f"transcription failed: {name} could not be transcribed; last error: {e}"
@@ -125,9 +145,7 @@ class Transcriber:
                 kept = [Word(text, *times) for text in texts]
             log.info("%s: %d words in %.1f s", name, len(kept), time.monotonic() - sent)
             owned.append((piece, kept))
-        log.info("transcribed %.1f s of audio in %.1f s", seconds(total), time.monotonic() - began)
-        words, segments = await asyncio.to_thread(self._clean, owned, model)
-        return Transcript(duration=round(seconds(total), 3), words=words, segments=segments)
+        return owned
 
     def _clean(self, owned: list[tuple[tuple[int, int], list[Word]]], model: Model) -> tuple[list[Word], list[Segment]]:
         """The pieces' words joined, without fillers and repeats for a model with the English cleanup, and a segment
@@ -158,39 +176,38 @@ class Transcriber:
         start: int,
         end: int,
         piece: tuple[int, int],
-        model: Model,
+        engine: Engine,
         language: str | None,
         name: str,
     ) -> list[Word]:
         """The words of a piece, sent with its context (`start` to `end`) to a model that times its words."""
-        heard = await self._piece(samples[start:end], model, language, name)
+        heard = await self._piece(samples[start:end], engine, language, name)
         kept = pieces.own_words([w for w in heard.words if w.text], start, piece, len(samples))
         if not kept and await asyncio.to_thread(self._vad, samples[piece[0] : piece[1]]):
             log.warning("%s holds speech but came back without words; sending it once more", name)
-            heard = await self._piece(resend(samples, start, end, piece), model, language, name)
+            heard = await self._piece(resend(samples, start, end, piece), engine, language, name)
             kept = pieces.own_words([w for w in heard.words if w.text], start, piece, len(samples))
         return kept
 
-    async def _piece(self, request: np.ndarray, model: Model, language: str | None, name: str) -> Heard:
-        """What the engine hears in a piece's `request`; after a failure, the engine is restarted and sent it again."""
+    async def _piece(self, request: np.ndarray, engine: Engine, language: str | None, name: str) -> Heard:
+        """What the engine hears in a piece's `request`; after a failure it is sent to a fresh engine again."""
         try:
-            return await self._server.transcribe(audio.wav(request), model, language)
+            return await engine.transcribe(audio.wav(request), language)
         except ServerError as first:
             log.warning("%s failed, restarting the engine and redoing it: %s", name, first)
-        await self._server.stop()
         try:
-            return await self._server.transcribe(audio.wav(request), model, language)
+            return await engine.transcribe(audio.wav(request), language)
         except ServerError as second:
             raise TranscriptionFailed(f"transcription failed: {name} failed twice; last error: {second}") from None
 
-    async def _untimed(self, part: np.ndarray, model: Model, language: str | None, name: str) -> list[str]:
+    async def _untimed(self, part: np.ndarray, engine: Engine, language: str | None, name: str) -> list[str]:
         """The words of a piece, or of a part of one, sent alone to a model that does not time its words. Canary takes
         a word said several times in a row for a decoder that repeats itself and gives an error, or hears nothing at
         all in some speech, each time for the same audio. So what gives no words in two tries is cut in two, again and
         again until a part is shorter than the shortest piece; the error of such a part is raised. An engine that does
         not start or does not answer is not helped by cutting: that error is raised at once."""
         try:
-            words = await self._alone(part, model, language, name)
+            words = await self._alone(part, engine, language, name)
             if words or len(part) < self._cuts.min or not await asyncio.to_thread(self._vad, part):
                 return words
         except (StartFailed, NoAnswer):
@@ -200,25 +217,20 @@ class Transcriber:
                 raise
         log.warning("%s gave no words; cutting it in two", name)
         middle = quietest(part)
-        first = await self._untimed(part[:middle], model, language, f"the first half of {name}")
-        return first + await self._untimed(part[middle:], model, language, f"the second half of {name}")
+        first = await self._untimed(part[:middle], engine, language, f"the first half of {name}")
+        return first + await self._untimed(part[middle:], engine, language, f"the second half of {name}")
 
-    async def _alone(self, part: np.ndarray, model: Model, language: str | None, name: str) -> list[str]:
+    async def _alone(self, part: np.ndarray, engine: Engine, language: str | None, name: str) -> list[str]:
         """The words heard in `part`. After a failure (the engine is then restarted), or without words although it
         holds speech, it is sent once more with silence before it; the second failure is raised."""
         try:
-            words = text_words((await self._server.transcribe(audio.wav(part), model, language)).text)
+            words = text_words((await engine.transcribe(audio.wav(part), language)).text)
             if words or not await asyncio.to_thread(self._vad, part):
                 return words
             log.warning("%s holds speech but came back without words; sending it once more", name)
         except ServerError as e:
             log.warning("%s failed, restarting the engine and redoing it: %s", name, e)
-            await self._server.stop()
-        try:
-            heard = await self._server.transcribe(audio.wav(after_silence(part)), model, language)
-        except ServerError:
-            await self._server.stop()
-            raise
+        heard = await engine.transcribe(audio.wav(after_silence(part)), language)
         return text_words(heard.text)
 
 

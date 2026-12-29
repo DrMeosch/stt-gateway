@@ -106,20 +106,6 @@ async def test_the_loaded_model_is_unloaded_when_idle(gateway_factory):
     assert g.events("exit") == [{"event": "exit", "pid": start["pid"], "model": start["model"]}]
 
 
-async def test_a_request_for_another_model_is_refused_while_one_is_transcribed(gateway_factory):
-    g = gateway_factory(models=MODELS)
-    g.steer(delay=1.0)
-    samples, _ = words()
-    first = asyncio.create_task(g.transcribe(samples, model=ENGLISH.id))
-    while not g.events("request"):
-        await asyncio.sleep(0.05)
-    refused = await g.transcribe(samples, model=ONE.id)
-    assert refused.status_code == 429
-    assert refused.json()["error"]["code"] == "busy"
-    assert (await first).status_code == 200
-    assert loaded(g) == [ENGLISH.file]
-
-
 async def test_a_failed_piece_restarts_the_engine_with_the_same_model(gateway_factory):
     g = gateway_factory(models=MODELS)
     g.steer(fail={"1": "crash"})

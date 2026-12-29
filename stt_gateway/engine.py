@@ -1,8 +1,10 @@
 """The speech engine: one process that loads one model with transcribe.cpp and transcribes the gateway's pieces.
 
-    python -m stt_gateway.engine --model FILE [--host 127.0.0.1] [--port 8081] [--threads N]
+    python -m stt_gateway.engine --model FILE [--host 127.0.0.1] [--port 8081] [--threads N] [--needs MIB]
 
-The gateway starts it for the model a request asks for and stops it when idle or when another model is asked for.
+The gateway starts it for the model a request asks for and stops it when idle, or when another model is asked for and
+no request is using this one.
+With --needs it exits instead of loading the model when the GPU has less than that much memory free.
 A process of its own keeps a crash or a hang of the native code away from the gateway, and its exit frees all the
 memory the model held, GPU memory included.
 
@@ -134,6 +136,18 @@ class Engine:
         return {"text": result.text, "words": words_of(result)}
 
 
+def lacks_memory(needed: int) -> bool:
+    """Whether the GPU the model would run on has less than `needed` MiB free. Without a GPU, or with one that does
+    not report its memory, nothing is lacking."""
+    import transcribe_cpp
+
+    gpu = next((d for d in transcribe_cpp.backends() if d.device_type == "gpu" and d.memory_total), None)
+    if gpu is None or gpu.memory_free >= needed << 20:
+        return False
+    log.warning("%s has %d MiB free, %d MiB are needed; not loading", gpu.name, gpu.memory_free >> 20, needed)
+    return True
+
+
 def identify(model_path: str, threads: int, pcm: np.ndarray, length: int) -> list[dict[str, float]]:
     """The probability of each language in each `length` samples of `pcm`."""
     import transcribe_cpp
@@ -189,12 +203,15 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8081)
     parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--needs", type=int, default=0, metavar="MIB")
     parser.add_argument("--identify", type=int, metavar="N")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if args.identify:
         json.dump(identify(args.model, args.threads, read_wav(sys.stdin.buffer.read()), args.identify), sys.stdout)
         return
+    if args.needs and lacks_memory(args.needs):
+        sys.exit(1)
     engine = Engine(args.model, args.threads, os.environ.get("CUSTOM_WORDS", "").splitlines())
     HTTPServer((args.host, args.port), handler(engine)).serve_forever()
 

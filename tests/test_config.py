@@ -13,7 +13,9 @@ def test_the_decided_values_fit_together():
     # A piece sent once more is at most RESEND_SHIFT longer, which must stay within the longest request.
     assert s.piece_context >= 2 * RESEND_SHIFT / RATE
     assert s.idle_timeout > 0
-    assert s.max_audio > s.piece_max
+    assert s.max_audio > s.beside_max_audio > s.piece_max
+    assert s.beside_max_upload >= s.beside_max_audio * RATE * 2 + 4096  # such a recording as WAV, with its form
+    assert all(m.gpu_memory >= m.gpu_memory_idle > 0 for m in s.models)
 
 
 def test_the_decided_values_ignore_the_environment():
@@ -22,11 +24,14 @@ def test_the_decided_values_ignore_the_environment():
 
 
 def test_deployment_settings_come_from_the_environment_and_empty_keeps_the_default():
-    settings = config.load({"PORT": "9000", "ENGINE_THREADS": "", "MODEL_DIR": "/m", "FFMPEG": "/bin/ff"})
+    settings = config.load(
+        {"PORT": "9000", "ENGINE_THREADS": "", "MODEL_DIR": "/m", "FFMPEG": "/bin/ff", "GPU_RESERVE": "700"}
+    )
     assert settings.port == 9000
     assert settings.engine_threads == config.Settings().engine_threads
     assert settings.model_dir == "/m"
     assert settings.ffmpeg == "/bin/ff"
+    assert settings.gpu_reserve == 700
 
 
 @pytest.mark.parametrize("old", sorted(config.REPLACED))

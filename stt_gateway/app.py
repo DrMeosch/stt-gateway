@@ -22,7 +22,7 @@ from starlette.routing import Route
 from . import audio
 from .audio import RATE
 from .config import AUTO, LANGUAGE_NAMES, Model, Settings
-from .server import EngineServer
+from .server import Engines, NoRoom
 from .transcribe import Transcriber, TranscriptionFailed, Vad
 
 log = logging.getLogger("stt_gateway.app")
@@ -52,9 +52,9 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
             log.info("custom words for %s: %d", model.id, len(usable))
             if unusable := [word for word in settings.custom_words if word not in usable]:
                 log.warning("custom words left out, %s cannot write them: %s", model.id, ", ".join(unusable))
-    server = EngineServer(settings)
-    transcriber = Transcriber(settings, server, vad)
-    lock = asyncio.Lock()
+    engines = Engines(settings)
+    transcriber = Transcriber(settings, engines, vad)
+    running = 0  # the requests being handled
     names = [*(m.id for m in settings.models), AUTO]
     spoken = settings.languages
 
@@ -73,23 +73,34 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
         )
 
     async def transcriptions(request: Request) -> Response:
-        # One request at a time; nothing waits, so the caller can retry or go elsewhere at once.
-        if lock.locked():
-            return error(
-                429,
-                "busy transcribing another request; retry later",
-                "rate_limit_error",
-                "busy",
-                headers={"Retry-After": str(settings.retry_after)},
-            )
-        async with lock:
-            await server.busy()
-            try:
-                return await transcribe(request)
-            finally:
-                await server.idle()
+        # One request of any length, and a short one beside it. Nothing waits for its turn, so the caller can retry or
+        # go elsewhere at once; what is too large is refused before it is read.
+        nonlocal running
+        if running > 1 or (running and not small(request)):
+            return busy()
+        beside = running > 0
+        running += 1
+        try:
+            return await transcribe(request, beside)
+        finally:
+            running -= 1
 
-    async def transcribe(request: Request) -> Response:
+    def small(request: Request) -> bool:
+        """Whether the upload is announced as small enough to be taken beside another one."""
+        size = request.headers.get("content-length", "")
+        return size.isdecimal() and int(size) <= settings.beside_max_upload
+
+    def busy(reason: str = "") -> Response:
+        return error(
+            429,
+            f"busy transcribing another request{reason}; retry later",
+            "rate_limit_error",
+            "busy",
+            headers={"Retry-After": str(settings.retry_after)},
+        )
+
+    async def transcribe(request: Request, beside: bool) -> Response:
+        max_audio = settings.beside_max_audio if beside else settings.max_audio
         try:
             form = await request.form(max_files=1)
         except HTTPException as e:  # a malformed form
@@ -128,14 +139,17 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
                 with open(path, "wb") as out:
                     await asyncio.to_thread(shutil.copyfileobj, upload.file, out, 1 << 20)
                 try:
-                    samples = await asyncio.to_thread(audio.decode, path, settings.ffmpeg, settings.max_audio)
+                    samples = await asyncio.to_thread(audio.decode, path, settings.ffmpeg, max_audio)
                 except audio.DecodeError as e:
                     return error(400, f"could not decode the audio: {e}", "invalid_request_error", "invalid_audio")
         finally:
             await form.close()
         if len(samples) == 0:
             return error(400, "the upload contains no audio", "invalid_request_error", "invalid_audio")
-        if len(samples) > settings.max_audio * RATE:
+        if len(samples) > max_audio * RATE:
+            if beside:
+                # Not "longer than", the words of audio_too_long: callers take those for a refusal for good.
+                return busy(f"; only recordings of up to {max_audio / 60:g} minutes are taken beside it")
             return error(
                 400,
                 f"the audio is longer than the {settings.max_audio / 60:g} minutes accepted",
@@ -150,7 +164,9 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
                     if model is None:
                         return unsupported(AUTO, heard, spoken, " spoken in the audio")
                     language = heard
-            result = await transcriber(samples, model, language if model.language_hint else None)
+            result = await transcriber(samples, model, language if model.language_hint else None, beside)
+        except NoRoom as e:
+            return busy(f" ({e})")
         except TranscriptionFailed as e:
             log.error("%s", e)
             return error(502, str(e), "server_error", "transcription_failed")
@@ -214,7 +230,7 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
         try:
             yield
         finally:
-            await server.close()
+            await engines.close()
 
     app = Starlette(
         routes=[
@@ -225,6 +241,6 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
         exception_handlers={Exception: internal_error},
         lifespan=lifespan,
     )
-    app.state.server = server
+    app.state.engines = engines
     app.state.transcriber = transcriber
     return app
