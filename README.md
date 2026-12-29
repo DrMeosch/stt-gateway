@@ -30,10 +30,11 @@ transcribe.cpp instead of parakeet.cpp: on 40 LibriSpeech test-clean utterances 
 it wrote the same text for 38 (measured); of the other two, one name is misheard differently by each ("Battleaxe",
 "Badleax"), and one "anyone" is now "any one", so the WER is 2.2% against 2.0%.
 
-Only one model is loaded at a time: the gateway runs it in a speech engine process of its own (`stt-engine`, see
+The gateway runs a loaded model in a speech engine process of its own (`stt-engine`, see
 [`stt_gateway/engine.py`](stt_gateway/engine.py)), started for the model of the first request and stopped after
-10 minutes without one. A request for another model stops that process first, so its memory, GPU memory included, is
-free before the next model loads; switching costs the new model's load and warm-up (seconds on a GPU, about 10 s on
+10 minutes without one. A request for another model stops that process first unless another request is using it (see
+[Two requests at once](#two-requests-at-once)), so its memory, GPU memory included, is free before the next model loads;
+switching costs the new model's load and warm-up (seconds on a GPU, about 10 s on
 the CPU), so a mix of languages is best served by one instance per model.
 
 ## The language of a recording
@@ -73,8 +74,9 @@ model for that one.
 - One recording gets one language: a part in another language is transcribed as if it were in the main one.
 - The language model runs on the CPU, in a process of its own that ends when it has answered. It takes no GPU memory,
   and the loaded speech model stays loaded: the next recording in the same language costs only the listening.
-- Listening is part of the request: others get 429 meanwhile, and if it fails twice the request fails with 502. A
-  caller that gives up does not stop it, as with the transcription itself.
+- Listening is part of the request: others are treated as while it is transcribed (see
+  [Two requests at once](#two-requests-at-once)), and if it fails twice the request fails with 502. A caller that gives
+  up does not stop it, as with the transcription itself.
 
 Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
 
@@ -111,13 +113,14 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
 4. Starts the engine with the request's model on the first request and stops it after 10 minutes without one, so
    no model holds memory while nothing is transcribed (see [Models](#models)). Right after each start it sends the
    engine one request of quiet noise, as long as the longest request the model is ever sent (see
-   [Memory](#memory)): the engine's memory grows with the longest request it has heard and is never given back, so
-   it takes all it will need at the start and never more later. This costs the first request after a start the
+   [Memory](#memory)): the engine's memory grows with the longest request it has heard, so a GPU too full for it
+   shows at the start and not in the middle of a recording. This costs the first request after a start the
    time of one more piece. A failed warm-up is logged and the engine used as it is; if the engine exited during the
    warm-up, or did not answer it in time (it hangs), it is stopped and started again without one, so the first
    piece goes to a fresh engine.
-5. Transcribes one request at a time. Another request that arrives meanwhile is refused at once with HTTP 429 and a
-   `Retry-After` header; the caller retries, or goes to another instance.
+5. Transcribes one request of any length, and one short one beside it when there is room (see
+   [Two requests at once](#two-requests-at-once)). Any other request that arrives meanwhile is refused with HTTP 429 and
+   a `Retry-After` header; the caller retries, or goes to another instance.
 6. If a piece fails (the engine crashes, errs, hangs or gives an answer without its text and words), restarts the
    engine with the same model and sends that piece once more. Canary gives an
    error for some pieces in which a word is said several times in a row ("Ja. Ja. Ja. Ja."), and gives it again for
@@ -127,6 +130,25 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
    that does not start or does not answer is not helped by cutting, so then nothing is cut. If a piece
    still fails, the whole request fails with an error naming the piece; there is never a partial transcript.
 7. Refuses audio longer than 8 hours.
+
+## Two requests at once
+
+While a request runs, a second one is taken too if it is short: at most 10 minutes of audio and an upload of at most
+20 MB with a `Content-Length`. So a voice message does not wait for a podcast. Everything else gets 429: a third request,
+a larger upload (before it is read) and longer audio (once it is decoded).
+
+- With the same model, both use the loaded engine and take turns piece by piece. This takes no more GPU memory.
+- With another model, a second engine is started beside the first. On a GPU it starts only if there is room for the most
+  its model takes, for what the first one may still take, and for `GPU_RESERVE`, the memory left to other programs on the
+  same GPU. Without that room the short request gets 429 and the first one goes on. On the CPU there is no such check.
+- A failure of one request does not count for the other: a restarted engine only costs the other the time of the start.
+- The first request may need to load its model while the short one already uses another, for example with `auto`, which
+  listens first. If there is no room for both, it waits until the short one is done.
+- The second engine stays loaded until it was idle for 10 minutes or its memory is needed for a third model.
+
+Each of the two is slower meanwhile. Measured on 4 cores of an amd64 machine without a GPU, in seconds per second of
+audio: two English requests 1.2 each instead of 0.6; a Russian and an English one 0.9 and 0.8 instead of 0.5 and 0.6. Not
+measured on a GPU.
 
 ## Cleaning the transcript
 
@@ -254,7 +276,7 @@ line with the status, the `code` and the message:
 | 400 | `unsupported_language` | the model does not transcribe the `language` asked for, or, for `auto`, the one spoken; the message contains "does not transcribe the language" and lists those it does |
 | 400 | `unsupported_timestamp_granularity` | word timestamps (`verbose_json` with `timestamp_granularities[]=word`) from a model that does not time its words, or from `auto` |
 | 400 | `audio_too_long` | more than 8 hours of audio |
-| 429 | `busy` | another request is being transcribed; see `Retry-After` |
+| 429 | `busy` | another request is being transcribed and this one cannot run beside it (see [Two requests at once](#two-requests-at-once)); see `Retry-After` |
 | 502 | `transcription_failed` | a piece could not be transcribed although it was tried again (see [What it does with a request](#what-it-does-with-a-request), step 6), the engine did not start (twice), or the language could not be heard (twice) |
 
 `verbose_json` names the language transcribed (`english`, `german`, `russian`, `spanish` or `french`).
@@ -266,7 +288,7 @@ line with the status, the `code` and the message:
 
 The decided values are fixed in [`stt_gateway/config.py`](stt_gateway/config.py): pieces of target 12 s, at most
 15 s, at least 5 s, with 2 s of context; 10 minutes idle before the engine stops; the models and their languages;
-uploads up to 8 hours; the filler sounds removed and the doubles kept. Only the deployment settings below are read
+uploads up to 8 hours, or 10 minutes and 20 MB beside another request; the filler sounds removed and the doubles kept. Only the deployment settings below are read
 from environment variables; an unset or empty one keeps its default.
 
 | Variable | Effect |
@@ -275,8 +297,9 @@ from environment variables; an unset or empty one keeps its default.
 | `MODEL_DIR` | the directory of the model files, each named `<model>.gguf` (the image's `/opt/models`) |
 | `VAD_MODEL_PATH` | the Silero VAD model file (the one in the image) |
 | `ENGINE` | the speech engine program the gateway starts (the image's `stt-engine`) |
-| `ENGINE_PORT` | port of the engine, on 127.0.0.1 only, inside the container (8081) |
-| `ENGINE_THREADS` | CPU threads of the engine; 0 leaves the value to the engine's own default |
+| `ENGINE_PORT` | first port of the engines, one per model in the order of [Models](#models), on 127.0.0.1 only, inside the container (8081, so 8081 to 8083) |
+| `ENGINE_THREADS` | CPU threads of an engine; 0 leaves the value to the engine's own default |
+| `GPU_RESERVE` | GPU memory in MiB that a second engine must leave free for other programs, such as text to speech (0); see [Two requests at once](#two-requests-at-once) |
 | `FFMPEG` | the ffmpeg program |
 | `CUSTOM_WORDS` | words the English model prefers, separated by commas or line breaks (none); see [Custom words](#custom-words) |
 
@@ -325,8 +348,9 @@ docker run -d --name stt-gateway --gpus all -p 127.0.0.1:8000:8000 ghcr.io/drmeo
 
 ## Memory
 
-Only the loaded model takes memory, one at a time (see [Models](#models)); it is all given back when the engine
-stops after the idle timeout or for another model. Each figure below is marked as measured, derived (computed from
+Only loaded models take memory: one, or two while a short request runs beside another one (see
+[Two requests at once](#two-requests-at-once)). It is all given back when the engine stops after the idle timeout or for
+another model. Each figure below is marked as measured, derived (computed from
 measured or published sizes) or sourced (published by others). The figures of the longest request come from one
 request of real speech of that length: 19 s (a 15 s piece with 2 s of context on each side) for Parakeet and GigaAM,
 15.5 s (a 15 s piece sent once more with silence added) for Canary, which hears its pieces without context.
@@ -338,7 +362,8 @@ request of real speech of that length: 19 s (a 15 s piece with 2 s of context on
 | Compute buffers of the longest request (measured, CPU) | 78 MiB | 210 MiB and an 18 MiB decoder cache | 21 MiB |
 | Engine process peak, longest request, CPU (measured) | 1.31 GB | 1.45 GB | 0.48 GB |
 | Engine process peak over the test recordings, CPU (measured) | 1.37 GB | 1.56 GB | 0.51 GB |
-| GPU memory (derived) | about 1.0 GB | about 1.1 GB | about 0.45 GB |
+| GPU memory, highest (measured on a Quadro M620, 2 GB) | 848 MiB | 936 MiB | 327 MiB |
+| GPU memory between requests (measured, same card) | 770 MiB | 758 MiB | 313 MiB |
 
 The language model of `auto` (27 MB file) adds a process with a peak of about 0.15 GB (measured) for the seconds it
 listens. It runs on the CPU with the GPU hidden from it, so the GPU figures stay as they are.
@@ -349,17 +374,15 @@ weights converted from 16 to 32 bits for the CPU, and Python. The test recording
 40 Russian utterances of [Russian LibriSpeech](https://www.openslr.org/96/) and 40 English ones of LibriSpeech
 test-clean (all public-domain LibriVox recordings), each transcribed whole, some longer than any piece.
 
-GPU memory is derived, not measured on a card: the weights, the compute buffers of the longest request (the same
-graph as on the CPU) and an estimate of 0.15 GB for the CUDA context, cuBLAS and ggml's CUDA memory pool. The warm-up
-after each start takes the buffers of the longest request at once, and no request is ever longer, so it does not grow
-later. This leaves about 0.9 GB of a 2 GB card to a second GPU service, such as text to speech. The 8-bit Canary file
-(1.05 GB of weights, about 1.45 GB in all) would leave about half a gigabyte less.
+GPU memory was read once per second while each model transcribed a clip and then 4 to 8 minutes, so shorter peaks can be
+missing. An engine gives a part back between requests and takes it again. Two models together fit a 2 GB card when nothing
+else uses it, all three do not. The 8-bit Canary file has 1.05 GB of weights, about 0.4 GB more than the 4-bit one.
 
 Speed on that CPU, in seconds per second of audio (measured): Parakeet 0.51, Canary 0.65, GigaAM 0.39.
 
 The gateway holds the whole decoded recording in memory, about 0.12 GB per hour. Measured with an English podcast of
 7.9 hours and the model `auto` on 8 cores of a busy amd64 machine without a GPU: 3 hours and 35 minutes, and at most
-1.7 GB for the gateway and the engine together. The service is busy for that long and answers others with 429.
+1.7 GB for the gateway and the engine together. For that long the service takes only short requests beside it.
 
 ## Development
 
@@ -398,8 +421,8 @@ run it anywhere else, know that:
   internet or to an untrusted network directly; put an authenticating reverse proxy or API gateway in front of it.
 - It listens on all interfaces (`HOST=0.0.0.0`) inside the container; publish the port to `127.0.0.1` or to a
   private network only, as in the examples above.
-- It transcribes **one request at a time**; every other request gets HTTP 429 meanwhile, so a single slow or large
-  upload holds the service for everyone.
+- It handles **two requests at a time**, the second only if it is short; every other request gets HTTP 429 meanwhile. So
+  one slow or large upload keeps out other large ones, and two slow ones hold the service for everyone.
 - It sets **no limit on the size of an upload**. The 8-hour limit applies to the decoded audio; the upload itself is
   stored in the container's `/tmp` first. Limit the request body size in the proxy in front of it.
 - It decodes untrusted uploads with ffmpeg. The image's ffmpeg is reduced to audio decoders and local files, and the

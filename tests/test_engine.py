@@ -167,3 +167,21 @@ def test_the_engine_refuses_what_is_not_a_16_khz_mono_wav_and_reports_its_failur
     assert "the native engine failed" in r.json()["error"]["message"]
     assert client.get("/nowhere").status_code == 404
     assert stub.heard == [(160, "xx")]
+
+
+@pytest.mark.parametrize(
+    ("devices", "lacks"),
+    [
+        ([("cpu", 100, 0), ("gpu", 2048, 999)], True),
+        ([("cpu", 100, 0), ("gpu", 2048, 1000)], False),
+        ([("cpu", 100, 0)], False),
+        ([("gpu", 0, 0)], False),  # does not report its memory
+    ],
+)
+def test_a_model_is_not_loaded_on_a_gpu_without_room_for_it(monkeypatch, devices, lacks):
+    found = [
+        SimpleNamespace(name=kind, device_type=kind, memory_total=total << 20, memory_free=free << 20)
+        for kind, total, free in devices
+    ]
+    monkeypatch.setitem(sys.modules, "transcribe_cpp", SimpleNamespace(backends=lambda: found))
+    assert engine.lacks_memory(1000) is lacks

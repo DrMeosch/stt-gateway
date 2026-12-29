@@ -175,13 +175,14 @@ async def test_listening_that_fails_twice_fails_the_request_clearly(gateway_fact
     assert g.events("start") == []
 
 
-async def test_others_are_refused_while_the_gateway_listens(gateway_factory):
-    g = gateway_factory(models=MODELS, piece_timeout=2.0)
+async def test_a_short_request_is_served_while_the_gateway_listens(gateway_factory):
+    g = gateway_factory(models=MODELS, piece_timeout=3.0)
     g.steer(fail_identify={"1": "hang"})
     first = asyncio.create_task(g.transcribe(talk((5, 2000)), model=AUTO))
     while not g.events("identify"):
         await asyncio.sleep(0.05)
-    assert (await g.transcribe(talk((5, 2000)))).status_code == 429
+    assert (await g.transcribe(talk((5, 2000)))).status_code == 200
+    assert len(g.events("identify")) == 1  # answered before the listening was tried again
     assert (await first).status_code == 200
 
 

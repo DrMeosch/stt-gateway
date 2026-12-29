@@ -30,6 +30,10 @@ class Model:
     word_times: bool = True
     # The characters it can write in a custom word; none for a model that takes no custom words.
     word_characters: frozenset[str] = frozenset()
+    # GPU memory of its engine in MiB, measured on a 2 GB Maxwell card: the most it takes, and what it keeps between
+    # requests. The difference is what a loaded engine may take back at any time.
+    gpu_memory: int = 0
+    gpu_memory_idle: int = 0
 
 
 # The characters Parakeet v2 can write: those of its tokens, and the space.
@@ -48,6 +52,8 @@ MODELS = (
         language_hint=False,
         english_cleanup=True,
         word_characters=PARAKEET_CHARACTERS,
+        gpu_memory=848,
+        gpu_memory_idle=770,
     ),
     Model(
         "canary-1b-flash",
@@ -56,8 +62,18 @@ MODELS = (
         language_hint=True,
         english_cleanup=False,
         word_times=False,
+        gpu_memory=936,
+        gpu_memory_idle=758,
     ),
-    Model("gigaam-v3-e2e-rnnt", "gigaam-v3-e2e-rnnt.gguf", ("ru",), language_hint=False, english_cleanup=False),
+    Model(
+        "gigaam-v3-e2e-rnnt",
+        "gigaam-v3-e2e-rnnt.gguf",
+        ("ru",),
+        language_hint=False,
+        english_cleanup=False,
+        gpu_memory=327,
+        gpu_memory_idle=313,
+    ),
 )
 
 # The model name that has the gateway listen for the language and use the first model above that transcribes it.
@@ -73,11 +89,14 @@ class Settings:
     host: str = "0.0.0.0"
     port: int = 8000
     # The speech engine: the program the gateway starts for the model in use, the directory of the model files,
-    # the local port the engine listens on (127.0.0.1 only) and its CPU threads (0 = its own default).
+    # the first of the local ports the engines listen on (127.0.0.1 only; one port per model, in the order of
+    # `models`) and the CPU threads of an engine (0 = its own default).
     engine: str = "stt-engine"
     model_dir: str = "/opt/models"
     engine_port: int = 8081
     engine_threads: int = 0
+    # GPU memory in MiB left free for other programs when a second engine is started beside a working one.
+    gpu_reserve: int = 0
     # Words the English model prefers when it hears something similar, such as names it does not know (CUSTOM_WORDS).
     custom_words: tuple[str, ...] = ()
     # The speech models served; the first is the default.
@@ -109,7 +128,11 @@ class Settings:
     keep_doubles: tuple[str, ...] = ("had", "that", "is", "on", "in")
     # Longest upload accepted, in seconds of audio.
     max_audio: float = 28800.0
-    # Retry-After of the 429 answer sent while another request is being transcribed, in seconds.
+    # A second request is taken while one is being transcribed if it is at most this long, in seconds of audio, and
+    # its upload at most this large, in bytes (10 minutes of 16 kHz 16-bit WAV are 19.2 MB).
+    beside_max_audio: float = 600.0
+    beside_max_upload: int = 20_000_000
+    # Retry-After of the 429 answer to a request that cannot be taken now, in seconds.
     retry_after: int = 5
     # Longest wait for the engine to start (and load its model), and for one piece to be transcribed or the language
     # to be heard, in seconds.
@@ -143,6 +166,7 @@ ENVIRONMENT = (
     "model_dir",
     "engine_port",
     "engine_threads",
+    "gpu_reserve",
     "vad_model_path",
     "ffmpeg",
 )

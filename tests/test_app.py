@@ -186,8 +186,8 @@ async def test_a_warm_up_that_hangs_stops_the_server_and_starts_it_again_without
         assert not g.running
 
 
-async def test_a_request_while_busy_is_refused_at_once_with_retry_after(gateway_factory):
-    g = gateway_factory()
+async def test_a_large_request_while_busy_is_refused_at_once_with_retry_after(gateway_factory):
+    g = gateway_factory(beside_max_upload=1000)
     g.steer(delay=1.5)
     samples, names, _ = talk(5.0)
     first = asyncio.create_task(g.transcribe(samples))
@@ -457,7 +457,7 @@ async def test_model_list_does_not_start_the_server_or_get_refused_while_busy(ga
 
 @pytest.mark.parametrize(("module", "step"), [(pieces, "plan"), (cleanup, "clean")])
 async def test_others_are_answered_during_the_slow_steps_of_long_audio(gateway_factory, monkeypatch, module, step):
-    g = gateway_factory()
+    g = gateway_factory(beside_max_upload=1000)
     began, go_on = threading.Event(), threading.Event()
     real = getattr(module, step)
 

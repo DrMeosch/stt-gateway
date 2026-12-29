@@ -15,7 +15,8 @@ The directory in FAKE_ENGINE_DIR records what happens and steers failures:
   "error" answers HTTP 500, "hang" never answers, nor any later transcription request: the server is stuck,
   "no_words" answers without word timestamps, "silent" answers without any words); {"delay": <seconds>} delays
   every answer; {"say": {"w<peak>": "<text>"}} hears those words as the given text instead;
-  {"load_delay": <seconds>} delays the start of answering (the model loading).
+  {"load_delay": <seconds>} delays the start of answering (the model loading); {"gpu_free": <MiB>} is the free GPU
+  memory: an engine started with --needs more records {"event": "no_room", "model": ..., "needs": ...} and exits.
 
 With --identify it stands in for the language model: each N samples of the WAV on stdin are in the language that
 control.json gives for their peak, {"languages": {"w<peak>": {"<code>": <probability>}}}, or else in English. It records
@@ -181,11 +182,15 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--needs", type=int, default=0)
     parser.add_argument("--identify", type=int)
     args = parser.parse_args()
     if args.identify:
         identify(args.model, args.identify)
         return
+    if args.needs > control().get("gpu_free", args.needs):
+        record({"event": "no_room", "model": args.model, "needs": args.needs})
+        sys.exit(1)
     record(
         {
             "event": "start",
