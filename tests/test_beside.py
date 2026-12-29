@@ -148,3 +148,15 @@ async def test_a_second_model_stays_loaded_until_it_is_idle(gateway_factory):
     await asyncio.sleep(1.8)
     assert not g.running
     assert sorted(loaded(g, "exit")) == [BIG.file, SMALL.file]
+
+
+async def test_a_model_loads_only_after_an_idle_stop_under_way_is_done(gateway_factory):
+    g = make(gateway_factory, idle_timeout=0.2)
+    g.steer(exit_delay=1.0)
+    assert ok(await g.transcribe(SHORT, model=SMALL.id), SHORT_TEXT)
+    async with asyncio.timeout(20):
+        while g.running:  # until the idle stop has begun
+            await asyncio.sleep(0.02)
+    assert ok(await g.transcribe(SHORT, model=BIG.id), SHORT_TEXT)
+    order = [(e["event"], os.path.basename(e["model"])) for e in g.events() if e["event"] in ("start", "exit")]
+    assert order[:3] == [("start", SMALL.file), ("exit", SMALL.file), ("start", BIG.file)]

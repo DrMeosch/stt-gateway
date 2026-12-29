@@ -281,7 +281,7 @@ class Engines:
         """Start an engine after stopping those not in use; False if that fails beside another one in use."""
         async with self._starting:
             for other in self._servers.values():
-                if other is not server and not other.users and other.running:
+                if other is not server and not other.users:
                     async with other.lock:
                         await other.stop()
             others = self._others(server)

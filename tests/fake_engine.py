@@ -16,7 +16,8 @@ The directory in FAKE_ENGINE_DIR records what happens and steers failures:
   "no_words" answers without word timestamps, "silent" answers without any words); {"delay": <seconds>} delays
   every answer; {"say": {"w<peak>": "<text>"}} hears those words as the given text instead;
   {"load_delay": <seconds>} delays the start of answering (the model loading); {"gpu_free": <MiB>} is the free GPU
-  memory: an engine started with --needs more records {"event": "no_room", "model": ..., "needs": ...} and exits.
+  memory: an engine started with --needs more records {"event": "no_room", "model": ..., "needs": ...} and exits;
+  {"exit_delay": <seconds>} delays the exit after SIGTERM.
 
 With --identify it stands in for the language model: each N samples of the WAV on stdin are in the language that
 control.json gives for their peak, {"languages": {"w<peak>": {"<code>": <probability>}}}, or else in English. It records
@@ -206,6 +207,7 @@ def main() -> None:
     time.sleep(control().get("load_delay", 0))
 
     def terminate(*_: object) -> None:
+        time.sleep(control().get("exit_delay", 0))
         record({"event": "exit", "pid": os.getpid(), "model": args.model})
         os._exit(0)
 
