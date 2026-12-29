@@ -2,7 +2,8 @@
 
     python -m stt_gateway.engine --model FILE [--host 127.0.0.1] [--port 8081] [--threads N] [--needs MIB]
 
-The gateway starts it for the model a request asks for and stops it when idle or when another model is asked for.
+The gateway starts it for the model a request asks for and stops it when idle, or when another model is asked for and
+no request is using this one.
 With --needs it exits instead of loading the model when the GPU has less than that much memory free.
 A process of its own keeps a crash or a hang of the native code away from the gateway, and its exit frees all the
 memory the model held, GPU memory included.

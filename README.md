@@ -288,8 +288,8 @@ line with the status, the `code` and the message:
 
 The decided values are fixed in [`stt_gateway/config.py`](stt_gateway/config.py): pieces of target 12 s, at most
 15 s, at least 5 s, with 2 s of context; 10 minutes idle before the engine stops; the models and their languages;
-uploads up to 8 hours, or 10 minutes and 20 MB beside another request; the filler sounds removed and the doubles kept. Only the deployment settings below are read
-from environment variables; an unset or empty one keeps its default.
+uploads up to 8 hours, or 10 minutes and 20 MB beside another request; the filler sounds removed and the doubles kept.
+Only the deployment settings below are read from environment variables; an unset or empty one keeps its default.
 
 | Variable | Effect |
 |---|---|
@@ -348,12 +348,12 @@ docker run -d --name stt-gateway --gpus all -p 127.0.0.1:8000:8000 ghcr.io/drmeo
 
 ## Memory
 
-Only loaded models take memory: one, or two while a short request runs beside another one (see
-[Two requests at once](#two-requests-at-once)). It is all given back when the engine stops after the idle timeout or for
-another model. Each figure below is marked as measured, derived (computed from
-measured or published sizes) or sourced (published by others). The figures of the longest request come from one
-request of real speech of that length: 19 s (a 15 s piece with 2 s of context on each side) for Parakeet and GigaAM,
-15.5 s (a 15 s piece sent once more with silence added) for Canary, which hears its pieces without context.
+Only loaded models take memory: one, or two once a short request has needed a second model beside a running one (see
+[Two requests at once](#two-requests-at-once)). An engine gives all of it back when it stops, after the idle timeout or
+for another model. Each figure below is marked as measured, derived (computed from measured or published sizes) or
+sourced (published by others). The figures of the longest request come from one request of real speech of that length:
+19 s (a 15 s piece with 2 s of context on each side) for Parakeet and GigaAM, 15.5 s (a 15 s piece sent once more with
+silence added) for Canary, which hears its pieces without context.
 
 | | parakeet-tdt-0.6b-v2 (Q8_0) | canary-1b-flash (Q4_K_M) | gigaam-v3-e2e-rnnt (Q8_0) |
 |---|---|---|---|
