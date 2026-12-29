@@ -9,7 +9,7 @@ import wave
 import numpy as np
 import pytest
 
-from stt_gateway import cleanup, pieces
+from stt_gateway import audio, cleanup, pieces
 from stt_gateway.config import AUTO
 from stt_gateway.server import RESEND_SHIFT
 
@@ -350,6 +350,19 @@ async def test_bad_requests_are_refused(gateway_factory):
     r = await g.client.post("/v1/audio/transcriptions", files={"file": ("a.wav", b"")})
     assert r.status_code == 400
     assert g.events() == []
+
+
+async def test_a_refusal_logs_its_reason_on_one_short_line(gateway_factory, caplog, monkeypatch):
+    def decode(*_):
+        raise audio.DecodeError("bad\n\x1bERROR forged" + "y" * 5000)
+
+    monkeypatch.setattr(audio, "decode", decode)
+    g = gateway_factory()
+    assert (await g.transcribe(np.zeros(s(1.0), dtype=np.int16))).status_code == 400
+    (line,) = [record.getMessage() for record in caplog.records if record.name == "stt_gateway.app"]
+    assert line.startswith("refused with 400 invalid_audio: 'could not decode the audio: bad")
+    assert line.isprintable()
+    assert len(line) < 1100
 
 
 async def test_response_formats(gateway_factory):

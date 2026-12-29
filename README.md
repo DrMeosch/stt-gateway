@@ -244,7 +244,8 @@ punctuation, "hatten , legte", which the gateway joins to the word before it). W
 | `language` | the language of the audio as an ISO 639-1 code (`en`, `de`, `ru`, ...; case and a region such as `en-US` or `de_DE` are ignored); the model's own language when absent. It chooses the model only for `auto`, which listens for the language when it is absent. `canary-1b-flash` is told it (`de`, `en`, `es` or `fr`); the English and Russian models take only their one language |
 | `prompt`, `temperature`, ... | accepted and ignored |
 
-Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`:
+Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`. For every 4xx in this table the gateway's log has a
+line with the status, the `code` and the message:
 
 | Status | `code` | When |
 |---|---|---|
