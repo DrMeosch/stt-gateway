@@ -14,8 +14,8 @@
 # ffmpeg/ with the source ffmpeg was built from).
 #
 # The published images are reproducible (see .github/workflows/images.yml), so that an update downloads only the layers
-# whose content changed: what is copied into the image uses COPY --link, and what a RUN step writes there has no time
-# of the build in it.
+# whose content changed (Docker's classic image store: also every layer above them): what is copied into the image uses
+# COPY --link, and what a RUN step writes there has no time of the build in it.
 
 ARG VARIANT=cpu
 
@@ -86,12 +86,13 @@ FROM base-${VARIANT} AS app
 # In the environment of the RUN steps: Python then writes .pyc files that are checked by the hash of their source, not
 # its time, and useradd writes no date.
 ARG SOURCE_DATE_EPOCH=0
+# First, with only the base image below: Docker's classic image store downloads every layer above a changed one again,
+# so after a new base image such a server downloads the models once more, but not after any other change.
+COPY --link --from=models / /opt/models/
 # The logs and ldconfig's cache file record when and where the step ran.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-venv zlib1g libspeex1 ca-certificates \
     && rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
-# A layer of their own that no other step changes: a new version of the gateway or of the base image leaves it as it is.
-COPY --link --from=models / /opt/models/
 COPY requirements.txt /opt/stt-gateway/
 RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir --require-hashes -r /opt/stt-gateway/requirements.txt
