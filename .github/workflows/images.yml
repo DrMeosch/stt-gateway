@@ -33,6 +33,9 @@ concurrency:
 env:
   IMAGE: ghcr.io/drmeosch/stt-gateway
   PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+  # Reproducible layers, so that a server downloads only what changed: every build gets this as the build argument of
+  # the same name, and the image outputs set the times of all files the build adds to it (rewrite-timestamp).
+  SOURCE_DATE_EPOCH: 0
 
 jobs:
   build:
@@ -76,9 +79,9 @@ jobs:
       - name: Build the image
         run: |
           set -euo pipefail
-          outputs=(--output type=docker)
+          outputs=(--output "type=docker,rewrite-timestamp=true")
           if [ "$PUBLISH" = true ]; then
-            outputs+=(--output "type=oci,dest=$RUNNER_TEMP/$VARIANT-image.tar")
+            outputs+=(--output "type=oci,dest=$RUNNER_TEMP/$VARIANT-image.tar,rewrite-timestamp=true")
           fi
           docker buildx build --builder stt-gateway --platform "$PLATFORM" --build-arg VARIANT="$VARIANT" \
             --provenance=false \
