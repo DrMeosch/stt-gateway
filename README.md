@@ -315,9 +315,9 @@ line with the status, the `code` and the message, and also one for an upload the
 
 The decided values are fixed in [`stt_gateway/config.py`](stt_gateway/config.py): pieces of target 12 s, at most 15 s,
 at least 5 s, with 2 s of context; 10 minutes idle before the engine stops; the models and their languages; uploads up
-to 8 hours, or 10 minutes and 20 MB beside another request, and 30 minutes to arrive; the filler sounds removed and
-the doubles kept. Only the deployment settings below are read from environment variables; an unset or empty one keeps
-its default.
+to 8 hours and 30 minutes to arrive; what counts as short beside another request; the filler sounds removed and the
+doubles kept. Only the deployment settings below are read from environment variables; an unset or empty one keeps its
+default.
 
 | Variable | Effect |
 |---|---|
@@ -377,7 +377,7 @@ docker run -d --name stt-gateway --gpus all -p 127.0.0.1:8000:8000 ghcr.io/drmeo
 
 ## Memory
 
-Only loaded models take memory: one, or two once a short request has needed a second model beside a running one (see
+Only loaded models take memory: one, or two once two requests at once have needed different models (see
 [Two requests at once](#two-requests-at-once)). An engine gives all of it back when it stops, after the idle timeout or
 for another model. Each figure below is marked as measured, derived (computed from measured or published sizes) or
 sourced (published by others). The figures of the longest request come from one request of real speech of that length:
