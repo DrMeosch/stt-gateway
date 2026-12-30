@@ -15,6 +15,7 @@ def test_the_decided_values_fit_together():
     assert s.idle_timeout > 0
     assert s.max_audio > s.beside_max_audio > s.piece_max
     assert s.beside_max_upload >= s.beside_max_audio * RATE * 2 + 4096  # such a recording as WAV, with its form
+    assert s.max_upload >= s.max_audio * 48_000 * 2 * 2 + 4096  # 48 kHz 16-bit stereo WAV, with its form
     assert all(m.gpu_memory >= m.gpu_memory_idle > 0 for m in s.models)
 
 
@@ -25,13 +26,21 @@ def test_the_decided_values_ignore_the_environment():
 
 def test_deployment_settings_come_from_the_environment_and_empty_keeps_the_default():
     settings = config.load(
-        {"PORT": "9000", "ENGINE_THREADS": "", "MODEL_DIR": "/m", "FFMPEG": "/bin/ff", "GPU_RESERVE": "700"}
+        {
+            "PORT": "9000",
+            "ENGINE_THREADS": "",
+            "MODEL_DIR": "/m",
+            "FFMPEG": "/bin/ff",
+            "GPU_RESERVE": "700",
+            "MAX_UPLOAD": "9",
+        }
     )
     assert settings.port == 9000
     assert settings.engine_threads == config.Settings().engine_threads
     assert settings.model_dir == "/m"
     assert settings.ffmpeg == "/bin/ff"
     assert settings.gpu_reserve == 700
+    assert settings.max_upload == 9
 
 
 @pytest.mark.parametrize("old", sorted(config.REPLACED))
@@ -90,3 +99,5 @@ def test_a_language_gets_the_first_model_that_transcribes_it():
 def test_a_bad_deployment_value_is_refused_by_name():
     with pytest.raises(ValueError, match="PORT"):
         config.load({"PORT": "eighty"})
+    with pytest.raises(ValueError, match="MAX_UPLOAD"):
+        config.load({"MAX_UPLOAD": "0"})

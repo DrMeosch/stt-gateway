@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -96,7 +97,7 @@ class Transcriber:
         return code
 
     async def __call__(
-        self, samples: np.ndarray, model: Model, language: str | None, beside: bool = False
+        self, samples: np.ndarray, model: Model, language: str | None, beside: Callable[[], bool] = lambda: False
     ) -> Transcript:
         """The transcript of 16 kHz `samples` heard by `model`, which is told `language` unless it is None. `beside`:
         see Engines.use."""
