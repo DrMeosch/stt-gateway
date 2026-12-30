@@ -92,9 +92,10 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
 
 ## What it does with a request
 
-1. Decodes the upload with ffmpeg to 16 kHz mono: the common audio formats and containers (WAV, MP3, AAC and M4A,
-   Ogg Vorbis, Opus and Speex, WebM and Matroska, FLAC, WMA, AMR, AC-3 and more; the full list is in
-   [`docker/build-ffmpeg.sh`](docker/build-ffmpeg.sh)), also the audio of a video file.
+1. Reads the upload to the end, within the limits of [Uploads](#uploads), and then decodes it with ffmpeg to 16 kHz
+   mono: the common audio formats and containers (WAV, MP3, AAC and M4A, Ogg Vorbis, Opus and Speex, WebM and
+   Matroska, FLAC, WMA, AMR, AC-3 and more; the full list is in [`docker/build-ffmpeg.sh`](docker/build-ffmpeg.sh)),
+   also the audio of a video file.
 2. Audio up to the piece target (12 s) goes to the engine in one request. Longer audio is cut where
    [Silero VAD](https://github.com/snakers4/silero-vad) finds pauses, as the dictation tool
    [diktat](https://github.com/DrMeosch/diktat) does: each piece aims at 12 s and is at least 5 s and at most 15 s
@@ -131,11 +132,26 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
    still fails, the whole request fails with an error naming the piece; there is never a partial transcript.
 7. Refuses audio longer than 8 hours.
 
+## Uploads
+
+- **Size.** At most `MAX_UPLOAD` bytes, 2 GB unless set; a larger one is refused with 413, before it is read if its
+  `Content-Length` says so and otherwise as soon as it passes the limit. 2 GB hold 8 hours at up to 555 kbit/s, such as
+  MP3 at its highest bit rate (1.15 GB) or 16 kHz 16-bit mono WAV (0.92 GB). Long uncompressed stereo recordings and
+  videos can need more.
+- **Time.** An upload has 30 minutes to arrive and is then ended with 408. 341 MB, a podcast of 7.9 hours, need
+  1.5 Mbit/s for that.
+- **Others.** An upload that is still arriving keeps nobody out: a request takes its place for transcribing only once it
+  has been read. If another one took the place meanwhile, it gets 429. When no place is free at its start, it gets
+  429 without being read.
+- **Disk.** An upload over 1 MB is written once, to a file without a name in the container's `/tmp`, and is gone once it
+  is decoded, refused or broken off, or when the gateway stops or is killed. All uploads together take at most twice
+  `MAX_UPLOAD` (4 GB); one that would pass that gets 429.
+
 ## Two requests at once
 
-While a request runs, a second one is taken too if it is short: at most 10 minutes of audio and an upload of at most
-20 MB with a `Content-Length`. So a voice message does not wait for a podcast. Everything else gets 429: a third request,
-a larger upload (before it is read) and longer audio (once it is decoded).
+While a request is decoded or transcribed, a second one is taken too if it is short: at most 10 minutes of audio and
+an upload of at most 20 MB with a `Content-Length`. So a voice message does not wait for a podcast. Everything else
+gets 429: a third request, a larger upload (before it is read) and longer audio (once it is decoded).
 
 - With the same model, both use the loaded engine and take turns piece by piece. This takes no more GPU memory.
 - With another model, a second engine is started beside the first. On a GPU it starts only if there is room for the most
@@ -267,7 +283,7 @@ punctuation, "hatten , legte", which the gateway joins to the word before it). W
 | `prompt`, `temperature`, ... | accepted and ignored |
 
 Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`. For every 4xx in this table the gateway's log has a
-line with the status, the `code` and the message:
+line with the status, the `code` and the message, and also one for an upload the caller broke off (`upload_incomplete`):
 
 | Status | `code` | When |
 |---|---|---|
@@ -276,7 +292,9 @@ line with the status, the `code` and the message:
 | 400 | `unsupported_language` | the model does not transcribe the `language` asked for, or, for `auto`, the one spoken; the message contains "does not transcribe the language" and lists those it does |
 | 400 | `unsupported_timestamp_granularity` | word timestamps (`verbose_json` with `timestamp_granularities[]=word`) from a model that does not time its words, or from `auto` |
 | 400 | `audio_too_long` | more than 8 hours of audio |
-| 429 | `busy` | another request is being transcribed and this one cannot run beside it (see [Two requests at once](#two-requests-at-once)); see `Retry-After` |
+| 408 | `upload_timeout` | the upload took more than 30 minutes to arrive (see [Uploads](#uploads)) |
+| 413 | `upload_too_large` | the upload is larger than `MAX_UPLOAD` |
+| 429 | `busy` | another request is being transcribed and this one cannot run beside it (see [Two requests at once](#two-requests-at-once)), or other uploads take up the space for this one; see `Retry-After` |
 | 502 | `transcription_failed` | a piece could not be transcribed although it was tried again (see [What it does with a request](#what-it-does-with-a-request), step 6), the engine did not start (twice), or the language could not be heard (twice) |
 
 `verbose_json` names the language transcribed (`english`, `german`, `russian`, `spanish` or `french`).
@@ -286,10 +304,11 @@ line with the status, the `code` and the message:
 
 ## Settings
 
-The decided values are fixed in [`stt_gateway/config.py`](stt_gateway/config.py): pieces of target 12 s, at most
-15 s, at least 5 s, with 2 s of context; 10 minutes idle before the engine stops; the models and their languages;
-uploads up to 8 hours, or 10 minutes and 20 MB beside another request; the filler sounds removed and the doubles kept.
-Only the deployment settings below are read from environment variables; an unset or empty one keeps its default.
+The decided values are fixed in [`stt_gateway/config.py`](stt_gateway/config.py): pieces of target 12 s, at most 15 s,
+at least 5 s, with 2 s of context; 10 minutes idle before the engine stops; the models and their languages; uploads up
+to 8 hours, or 10 minutes and 20 MB beside another request, and 30 minutes to arrive; the filler sounds removed and
+the doubles kept. Only the deployment settings below are read from environment variables; an unset or empty one keeps
+its default.
 
 | Variable | Effect |
 |---|---|
@@ -300,6 +319,7 @@ Only the deployment settings below are read from environment variables; an unset
 | `ENGINE_PORT` | first port of the engines, one per model in the order of [Models](#models), on 127.0.0.1 only, inside the container (8081, so 8081 to 8083) |
 | `ENGINE_THREADS` | CPU threads of an engine; 0 leaves the value to the engine's own default |
 | `GPU_RESERVE` | GPU memory in MiB that a second engine must leave free for other programs, such as text to speech (0); see [Two requests at once](#two-requests-at-once) |
+| `MAX_UPLOAD` | largest upload in bytes (2000000000); twice as much space is needed in `/tmp`, see [Uploads](#uploads) |
 | `FFMPEG` | the ffmpeg program |
 | `CUSTOM_WORDS` | words the English model prefers, separated by commas or line breaks (none); see [Custom words](#custom-words) |
 
@@ -421,10 +441,10 @@ run it anywhere else, know that:
   internet or to an untrusted network directly; put an authenticating reverse proxy or API gateway in front of it.
 - It listens on all interfaces (`HOST=0.0.0.0`) inside the container; publish the port to `127.0.0.1` or to a
   private network only, as in the examples above.
-- It handles **two requests at a time**, the second only if it is short; every other request gets HTTP 429 meanwhile. So
-  one slow or large upload keeps out other large ones, and two slow ones hold the service for everyone.
-- It sets **no limit on the size of an upload**. The 8-hour limit applies to the decoded audio; the upload itself is
-  stored in the container's `/tmp` first. Limit the request body size in the proxy in front of it.
+- It transcribes **two requests at a time**, the second only if it is short; every other request gets HTTP 429
+  meanwhile. So one caller with long recordings can keep out those of all others.
+- It limits the size and the time of an upload and the disk space of all of them (see [Uploads](#uploads)), but not the
+  number of connections: uploads that together fill the space keep new ones out until they are done or ended.
 - It decodes untrusted uploads with ffmpeg. The image's ffmpeg is reduced to audio decoders and local files, and the
   container runs as an unprivileged user and holds no secrets, but keep the image up to date.
 

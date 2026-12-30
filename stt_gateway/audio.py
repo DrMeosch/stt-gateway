@@ -16,9 +16,11 @@ class DecodeError(Exception):
     """The upload is not audio ffmpeg can decode."""
 
 
-def decode(path: str, ffmpeg: str, limit: float) -> np.ndarray:
-    """The audio of the file at `path` as 16 kHz mono 16-bit samples, at most `limit` seconds of it plus one
+def decode(file: tempfile.SpooledTemporaryFile[bytes], ffmpeg: str, limit: float) -> np.ndarray:
+    """The audio of the upload `file` as 16 kHz mono 16-bit samples, at most `limit` seconds of it plus one
     second, so a caller can tell an upload over the limit without decoding all of it."""
+    file.rollover()  # a small one is still in memory
+    fd = file.fileno()
     cmd = [
         ffmpeg,
         "-nostdin",
@@ -29,7 +31,8 @@ def decode(path: str, ffmpeg: str, limit: float) -> np.ndarray:
         "-protocol_whitelist",
         "file",
         "-i",
-        path,
+        # The file has no name, so it never outlives the gateway.
+        f"/dev/fd/{fd}",
         "-vn",
         "-t",
         f"{limit + 1:.3f}",
@@ -45,7 +48,10 @@ def decode(path: str, ffmpeg: str, limit: float) -> np.ndarray:
     ]
     buffer = np.empty(int((limit + 1) * RATE) + RATE, dtype="<i2")
     view = memoryview(buffer).cast("B")
-    with tempfile.TemporaryFile() as err, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err) as proc:
+    with (
+        tempfile.TemporaryFile() as err,
+        subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, pass_fds=(fd,)) as proc,
+    ):
         filled = 0
         while filled < len(view) and (n := proc.stdout.readinto(view[filled:])):
             filled += n

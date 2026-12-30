@@ -5,19 +5,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import re
-import shutil
-import tempfile
 import time
 from collections.abc import AsyncIterator, Iterable
 
+import numpy as np
 from starlette.applications import Starlette
-from starlette.datastructures import UploadFile
+from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
+from starlette.types import Message
 
 from . import audio
 from .audio import RATE
@@ -28,6 +27,13 @@ from .transcribe import Transcriber, TranscriptionFailed, Vad
 log = logging.getLogger("stt_gateway.app")
 
 FORMATS = ("json", "text", "verbose_json")
+
+
+class Refused(Exception):
+    """An upload is not taken; `response` says why."""
+
+    def __init__(self, response: Response) -> None:
+        self.response = response
 
 
 def error(status: int, message: str, kind: str, code: str, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -54,7 +60,8 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
                 log.warning("custom words left out, %s cannot write them: %s", model.id, ", ".join(unusable))
     engines = Engines(settings)
     transcriber = Transcriber(settings, engines, vad)
-    running = 0  # the requests being handled
+    running = 0  # the requests being decoded or transcribed
+    stored = 0  # the bytes of all uploads being read or decoded
     names = [*(m.id for m in settings.models), AUTO]
     spoken = settings.languages
 
@@ -74,21 +81,128 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
 
     async def transcriptions(request: Request) -> Response:
         # One request of any length, and a short one beside it. Nothing waits for its turn, so the caller can retry or
-        # go elsewhere at once; what is too large is refused before it is read.
+        # go elsewhere at once. An upload takes no place while it is read, so a slow one keeps nobody out; one that
+        # finds no place before that is refused without being read.
         nonlocal running
-        if running > 1 or (running and not small(request)):
-            return busy()
-        beside = running > 0
-        running += 1
+        placed = False
         try:
-            return await transcribe(request, beside)
+            async with received(request) as form:
+                upload = form.get("file")
+                if not isinstance(upload, UploadFile):
+                    return error(400, "missing required field 'file'", "invalid_request_error", "missing_file")
+                response_format = str(form.get("response_format") or "json")
+                if response_format not in FORMATS:
+                    return error(
+                        400,
+                        f"unsupported response_format {response_format!r}; use one of {', '.join(FORMATS)}",
+                        "invalid_request_error",
+                        "unsupported_response_format",
+                    )
+                granularities = form.getlist("timestamp_granularities[]")
+                named, sent = str(form.get("model") or "").strip(), str(form.get("language") or "").strip()
+                auto = named == AUTO
+                chosen = choose(named, sent)
+                if isinstance(chosen, Response):
+                    return chosen
+                model, language = chosen
+                # AUTO may choose a model that does not time its words, so it never promises them.
+                name = AUTO if auto else model.id
+                if response_format == "verbose_json" and "word" in granularities and (auto or not model.word_times):
+                    return error(
+                        400,
+                        f"the model {name} does not time its words; leave out timestamp_granularities[]=word "
+                        "(verbose_json still has the segments with their times) or use another model",
+                        "invalid_request_error",
+                        "unsupported_timestamp_granularity",
+                    )
+                if not place(request):  # taken while this upload was read
+                    return busy()
+                beside = running > 0
+                running += 1
+                placed = True
+                max_audio = settings.beside_max_audio if beside else settings.max_audio
+                try:
+                    samples = await asyncio.to_thread(audio.decode, upload.file, settings.ffmpeg, max_audio)
+                except audio.DecodeError as e:
+                    return error(400, f"could not decode the audio: {e}", "invalid_request_error", "invalid_audio")
+            return await transcribe(samples, model, language, response_format, granularities, auto and not sent, beside)
+        except Refused as e:
+            return e.response
         finally:
-            running -= 1
+            if placed:
+                running -= 1
 
-    def small(request: Request) -> bool:
-        """Whether the upload is announced as small enough to be taken beside another one."""
+    def place(request: Request) -> bool:
+        """Whether the request can be transcribed now: alone, or beside another one if it is announced as small."""
+        size = announced(request)
+        return not running or (running == 1 and size is not None and size <= settings.beside_max_upload)
+
+    def announced(request: Request) -> int | None:
+        """The size of the request's body by its Content-Length, None without one."""
         size = request.headers.get("content-length", "")
-        return size.isdecimal() and int(size) <= settings.beside_max_upload
+        return int(size) if size.isdecimal() else None
+
+    @contextlib.asynccontextmanager
+    async def received(request: Request) -> AsyncIterator[FormData]:
+        """The form of a request that finds a place, read within the limits of size and time. Its file is gone from the
+        disk after it."""
+        nonlocal stored
+        size = 0
+
+        def check(more: int) -> None:
+            """Refuses the request if its body cannot grow by `more` bytes."""
+            if size + more > settings.max_upload:
+                raise Refused(
+                    error(
+                        413,
+                        f"the upload is larger than the {settings.max_upload / 1e6:g} MB accepted",
+                        "invalid_request_error",
+                        "upload_too_large",
+                    )
+                )
+            if stored + more > 2 * settings.max_upload:
+                raise Refused(busy("; other uploads take up the space for this one"))
+
+        async def receive() -> Message:
+            nonlocal size, stored
+            message = await request.receive()
+            more = len(message.get("body", b""))
+            check(more)
+            size += more
+            stored += more
+            return message
+
+        check(announced(request) or 0)
+        if not place(request):
+            raise Refused(busy())
+        try:
+            try:
+                async with asyncio.timeout(settings.upload_timeout):
+                    form = await Request(request.scope, receive).form(max_files=1)
+            except HTTPException as e:  # a malformed form
+                raise Refused(
+                    error(400, f"malformed form upload: {e.detail}", "invalid_request_error", "invalid_form")
+                ) from None
+            except ClientDisconnect:  # nobody reads this answer; the log has it
+                raise Refused(
+                    error(400, "the upload was broken off", "invalid_request_error", "upload_incomplete")
+                ) from None
+            except TimeoutError:
+                raise Refused(
+                    error(
+                        408,
+                        f"the upload took longer than the {settings.upload_timeout / 60:g} minutes accepted",
+                        "invalid_request_error",
+                        "upload_timeout",
+                        headers={"Connection": "close"},  # or the rest would still be received
+                    )
+                ) from None
+            try:
+                yield form
+            finally:
+                await form.close()
+        finally:
+            stored -= size
 
     def busy(reason: str = "") -> Response:
         return error(
@@ -99,51 +213,17 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
             headers={"Retry-After": str(settings.retry_after)},
         )
 
-    async def transcribe(request: Request, beside: bool) -> Response:
+    async def transcribe(
+        samples: np.ndarray,
+        model: Model,
+        language: str,
+        response_format: str,
+        granularities: list,
+        listen: bool,
+        beside: bool,
+    ) -> Response:
+        """The answer for decoded audio. `listen`: hear its language first and choose the model by it."""
         max_audio = settings.beside_max_audio if beside else settings.max_audio
-        try:
-            form = await request.form(max_files=1)
-        except HTTPException as e:  # a malformed form
-            return error(400, f"malformed form upload: {e.detail}", "invalid_request_error", "invalid_form")
-        try:
-            upload = form.get("file")
-            if not isinstance(upload, UploadFile):
-                return error(400, "missing required field 'file'", "invalid_request_error", "missing_file")
-            response_format = str(form.get("response_format") or "json")
-            if response_format not in FORMATS:
-                return error(
-                    400,
-                    f"unsupported response_format {response_format!r}; use one of {', '.join(FORMATS)}",
-                    "invalid_request_error",
-                    "unsupported_response_format",
-                )
-            granularities = form.getlist("timestamp_granularities[]")
-            named, sent = str(form.get("model") or "").strip(), str(form.get("language") or "").strip()
-            auto = named == AUTO
-            chosen = choose(named, sent)
-            if isinstance(chosen, Response):
-                return chosen
-            model, language = chosen
-            # AUTO may choose a model that does not time its words, so it never promises them.
-            name = AUTO if auto else model.id
-            if response_format == "verbose_json" and "word" in granularities and (auto or not model.word_times):
-                return error(
-                    400,
-                    f"the model {name} does not time its words; leave out timestamp_granularities[]=word "
-                    "(verbose_json still has the segments with their times) or use another model",
-                    "invalid_request_error",
-                    "unsupported_timestamp_granularity",
-                )
-            with tempfile.TemporaryDirectory(prefix="stt-gateway-") as tmp:
-                path = os.path.join(tmp, "upload")
-                with open(path, "wb") as out:
-                    await asyncio.to_thread(shutil.copyfileobj, upload.file, out, 1 << 20)
-                try:
-                    samples = await asyncio.to_thread(audio.decode, path, settings.ffmpeg, max_audio)
-                except audio.DecodeError as e:
-                    return error(400, f"could not decode the audio: {e}", "invalid_request_error", "invalid_audio")
-        finally:
-            await form.close()
         if len(samples) == 0:
             return error(400, "the upload contains no audio", "invalid_request_error", "invalid_audio")
         if len(samples) > max_audio * RATE:
@@ -157,7 +237,7 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
                 "audio_too_long",
             )
         try:
-            if auto and not sent:
+            if listen:
                 heard = await transcriber.language(samples)
                 if heard is not None:
                     model = settings.model_for(heard)
