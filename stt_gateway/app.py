@@ -73,6 +73,7 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
     transcriber = Transcriber(settings, engines, vad)
     running: list[Place] = []  # the requests being decoded or transcribed, oldest first
     stored = 0  # the bytes of all uploads being read or decoded
+    outstanding = 0  # the bytes uploads being read have announced and not yet sent
     names = [*(m.id for m in settings.models), AUTO]
     spoken = settings.languages
 
@@ -183,8 +184,10 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
     async def received(request: Request) -> AsyncIterator[FormData]:
         """The form of a request that finds a place, read within the limits of size and time. Its file is gone from the
         disk after it."""
-        nonlocal stored
+        nonlocal stored, outstanding
         size = 0
+        length = announced(request) or 0
+        due = 0  # what this upload adds to `outstanding`
 
         def check(more: int) -> None:
             """Refuses the request if its body cannot grow by `more` bytes."""
@@ -201,20 +204,26 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
                 raise Refused(busy("; other uploads take up the space for this one"))
 
         async def receive() -> Message:
-            nonlocal size, stored
+            nonlocal size, stored, outstanding, due
             message = await request.receive()
             more = len(message.get("body", b""))
             check(more)
             size += more
             stored += more
+            arrived = min(more, due)
+            due -= arrived
+            outstanding -= arrived
             return message
 
-        length = announced(request) or 0
         check(length)
         if not place(request):
             raise Refused(busy())
-        if length > shutil.disk_usage(tempfile.gettempdir()).free:
+        # A short upload is not held back by what slow ones have only announced.
+        others = 0 if is_small(request) else outstanding
+        if length + others > shutil.disk_usage(tempfile.gettempdir()).free:
             raise Refused(disk_full())
+        due = length
+        outstanding += due
         try:
             try:
                 async with asyncio.timeout(settings.upload_timeout):
@@ -247,6 +256,7 @@ def create_app(settings: Settings, vad: Vad | None = None) -> Starlette:
             raise Refused(disk_full()) from None
         finally:
             stored -= size
+            outstanding -= due
 
     def disk_full() -> Response:
         return error(

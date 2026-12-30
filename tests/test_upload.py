@@ -152,6 +152,30 @@ async def test_an_upload_the_disk_has_no_room_for_is_refused_and_leaves_nothing(
         assert (await client.post(PATH, content=LARGE, headers=FORM)).status_code == 200
 
 
+@pytest.mark.parametrize("broken_off", [False, True], ids=["finished", "broken off"])
+async def test_announced_uploads_together_do_not_overfill_the_disk(gateway_factory, tmp, monkeypatch, broken_off):
+    free = len(LARGE) * 3 // 2  # room for one of them
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(free, 0, free))
+    g = gateway_factory(beside_max_upload=len(BODY))
+    async with served(g) as client:
+        first = await slow(client, LARGE)
+        with socket.create_connection((client.base_url.host, client.base_url.port), timeout=10) as raw:
+            headers = lines({**FORM, "Content-Length": str(len(LARGE))})
+            raw.sendall(f"POST {PATH} HTTP/1.1\r\nHost: x\r\n{headers}\r\n".encode())  # and nothing of it
+            answer = await asyncio.to_thread(raw.recv, 1000)
+        assert answer.startswith(b"HTTP/1.1 429 ")
+        assert (await client.post(PATH, content=BODY, headers=FORM)).status_code == 200
+        if broken_off:
+            first.response.cancel()
+            async with asyncio.timeout(5):
+                while on_disk(tmp):
+                    await asyncio.sleep(0.02)
+            await asyncio.sleep(0.2)
+        else:
+            assert (await first.finish()).status_code == 200
+        assert (await client.post(PATH, content=LARGE, headers=FORM)).status_code == 200
+
+
 async def test_an_upload_read_while_another_began_transcribing_is_refused_as_busy(gateway_factory, tmp):
     g = gateway_factory(beside_max_upload=1000)
     g.steer(delay=1.5)

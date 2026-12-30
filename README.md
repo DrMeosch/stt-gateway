@@ -147,7 +147,9 @@ Measured on the CPU of a busy 2-core amd64 test machine (transcribe.cpp 0.6.0):
   is decoded, refused or broken off, or when the gateway stops or is killed. All uploads together take at most twice
   `MAX_UPLOAD` (11.2 GB with the default); one that would pass that gets 429. With less free space than that, set
   `MAX_UPLOAD` to at most half of it. An upload that does not fit on the disk gets 429 `no_disk_space`: before it is
-  read if its `Content-Length` says so, otherwise once the disk is full, and nothing of it is kept.
+  read if its `Content-Length` says so, otherwise once the disk is full, and nothing of it is kept. For an upload over
+  20 MB, what others still arriving have announced counts as taken; one up to 20 MB is compared with the free space
+  only.
 
 ## Two requests at once
 
