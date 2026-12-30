@@ -349,6 +349,14 @@ and published to `ghcr.io/drmeosch/stt-gateway` on every push to `main`:
 After a publish, the workflow also proposes the new `cuda` and `cpu` images, pinned by digest, to the maintainer's
 deployment, as a pull request in its repository.
 
+An update downloads only the layers that changed: after a change to the gateway's code alone that is well under 1 MB,
+and the speech models, about 1.6 GB, keep their layer until they change. For that the published images are built
+reproducibly (`SOURCE_DATE_EPOCH` and `rewrite-timestamp` in the workflow), so that every time in the files the build
+adds is 1970-01-01. A new base image, or a new version of a package installed with `apt-get`, changes the layers it is
+in. Docker's classic image store (the `overlay2` storage driver) also downloads every layer above a changed one again.
+The models lie directly above the base image, so such a server downloads them once more after a new base image, but not
+after new packages.
+
 The engine chooses where a model runs each time it loads one: on the GPU when CUDA finds one, and otherwise on the
 CPU, with the build of ggml's CPU code for the best instruction set the CPU has (from plain x86-64 to AVX-512 on amd64,
 from ARMv8.0 to SME on arm64). The gateway's log names the device for every load, for example

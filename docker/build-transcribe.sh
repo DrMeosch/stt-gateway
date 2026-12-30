@@ -42,7 +42,9 @@ cmake -S "$src" -B /tmp/build-transcribe \
   -DTRANSCRIBE_BUILD_TOOLS=OFF \
   "$@"
 cmake --build /tmp/build-transcribe -j"$(nproc)"
-cmake --install /tmp/build-transcribe
+# Stripped, so that the same source gives the same files: nvcc leaves the names of its temporary files, which contain
+# process ids, in the symbol table.
+cmake --install /tmp/build-transcribe --strip
 rm -rf /tmp/build-transcribe "$out/include" "$out/lib/cmake" "$out/lib/pkgconfig"
 mkdir -p "$out/python"
 cp -R "$src/bindings/python/src/transcribe_cpp" "$out/python/"
