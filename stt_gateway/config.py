@@ -128,12 +128,12 @@ class Settings:
     keep_doubles: tuple[str, ...] = ("had", "that", "is", "on", "in")
     # Longest upload accepted, in seconds of audio.
     max_audio: float = 28800.0
-    # Largest upload accepted, in bytes of the request's body (MAX_UPLOAD): 8 hours at up to 555 kbit/s, such as MP3 at
-    # 320 kbit/s (1.15 GB) or 16 kHz 16-bit mono WAV (0.92 GB). All uploads on the disk at once take at most twice this.
-    max_upload: int = 2_000_000_000
+    # Largest upload accepted, in bytes of the request's body (MAX_UPLOAD): 8 hours of 48 kHz 16-bit stereo WAV are
+    # 5.53 GB. All uploads on the disk at once take at most twice this.
+    max_upload: int = 5_600_000_000
     # Longest time an upload may take to arrive, in seconds.
     upload_timeout: float = 1800.0
-    # A second request is taken while one is being transcribed if it is at most this long, in seconds of audio, and
+    # Of two requests transcribed at once, one is short: at most this long, in seconds of audio, and
     # its upload at most this large, in bytes (10 minutes of 16 kHz 16-bit WAV are 19.2 MB).
     beside_max_audio: float = 600.0
     beside_max_upload: int = 20_000_000

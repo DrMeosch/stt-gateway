@@ -15,7 +15,7 @@ def test_the_decided_values_fit_together():
     assert s.idle_timeout > 0
     assert s.max_audio > s.beside_max_audio > s.piece_max
     assert s.beside_max_upload >= s.beside_max_audio * RATE * 2 + 4096  # such a recording as WAV, with its form
-    assert s.max_upload >= s.max_audio * 320_000 / 8  # MP3 at its highest bit rate
+    assert s.max_upload >= s.max_audio * 48_000 * 2 * 2 + 4096  # 48 kHz 16-bit stereo WAV, with its form
     assert all(m.gpu_memory >= m.gpu_memory_idle > 0 for m in s.models)
 
 

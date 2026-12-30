@@ -2,7 +2,9 @@
 
 import asyncio
 import contextlib
+import errno
 import os
+import shutil
 import socket
 import tempfile
 from pathlib import Path
@@ -104,6 +106,50 @@ async def test_slow_uploads_do_not_keep_others_out(gateway_factory):
         assert (r.status_code, r.json()) == (200, {"text": " ".join(NAMES)})
         for upload in uploads:
             assert (await upload.finish()).status_code == 200
+
+
+@pytest.mark.parametrize("small_upload", [False, True], ids=["large upload", "long audio"])
+@pytest.mark.parametrize("other_is_long", [False, True], ids=["beside a short one", "beside a long one"])
+async def test_a_long_upload_that_ends_while_another_is_transcribed(gateway_factory, small_upload, other_is_long):
+    limits = {"beside_max_upload": len(LARGE)} if small_upload else {"beside_max_upload": len(BODY)}
+    g = gateway_factory(beside_max_audio=10.0, **limits)
+    g.steer(delay=1.0)
+    long = HEAD + wav(np.concatenate([SAMPLES, np.zeros(s(20), dtype=np.int16)])) + TAIL
+    async with served(g) as client:
+        late = await slow(client, long)
+        other = asyncio.create_task(client.post(PATH, content=long if other_is_long else BODY, headers=FORM))
+        while not g.events("request"):
+            await asyncio.sleep(0.02)
+        r = await late.finish()
+        if other_is_long:
+            assert refused(r) == (429, "busy")
+        else:
+            assert (r.status_code, r.json()) == (200, {"text": " ".join(NAMES)})
+        assert (await other).status_code == 200
+
+
+@pytest.mark.parametrize("announced", [True, False])
+async def test_an_upload_the_disk_has_no_room_for_is_refused_and_leaves_nothing(
+    gateway_factory, tmp, monkeypatch, announced
+):
+    def full(*_):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    async def parts():
+        yield LARGE
+
+    g = gateway_factory(max_upload=len(LARGE))
+    async with served(g) as client:
+        with monkeypatch.context() as patched:
+            if announced:
+                patched.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(len(LARGE), 0, len(LARGE) - 1))
+            else:
+                patched.setattr(tempfile.SpooledTemporaryFile, "write", full)
+            for _ in range(3):  # more than may be stored at once: each gives its space back
+                r = await client.post(PATH, content=LARGE if announced else parts(), headers=FORM)
+                assert refused(r) == (429, "no_disk_space")
+                assert on_disk(tmp) == []
+        assert (await client.post(PATH, content=LARGE, headers=FORM)).status_code == 200
 
 
 async def test_an_upload_read_while_another_began_transcribing_is_refused_as_busy(gateway_factory, tmp):

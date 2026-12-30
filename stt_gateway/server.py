@@ -10,7 +10,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import NamedTuple
 
 import httpx
@@ -212,7 +212,7 @@ class EngineServer:
 class Engine:
     """The use one request makes of the engine of its model."""
 
-    def __init__(self, engines: Engines, server: EngineServer, beside: bool) -> None:
+    def __init__(self, engines: Engines, server: EngineServer, beside: Callable[[], bool]) -> None:
         self._engines = engines
         self._server = server
         self._beside = beside
@@ -246,10 +246,10 @@ class Engines:
         return any(server.running for server in self._servers.values())
 
     @contextlib.asynccontextmanager
-    async def use(self, model: Model, beside: bool) -> AsyncIterator[Engine]:
+    async def use(self, model: Model, beside: Callable[[], bool]) -> AsyncIterator[Engine]:
         """The engine of `model` for one request; it is not stopped for another model or for being idle meanwhile.
-        `beside` is whether the request was taken while another one was running: it then gets NoRoom where the other
-        one would wait."""
+        `beside` says, whenever an engine is started, whether the request then gets NoRoom where the one it runs
+        beside would wait."""
         server = self._servers[model.id]
         server.users += 1
         server.unused.clear()
@@ -263,11 +263,11 @@ class Engines:
                     server.idle_stop.cancel()
                 server.idle_stop = asyncio.create_task(self._stop_when_idle(server))
 
-    async def start(self, server: EngineServer, beside: bool) -> None:
-        """Start an engine. When it cannot be loaded beside the one another request uses, a request taken `beside`
-        that one gets NoRoom; the first one waits until the other, which is short, is done."""
+    async def start(self, server: EngineServer, beside: Callable[[], bool]) -> None:
+        """Start an engine. When it cannot be loaded beside the one another request uses, a request that is `beside`
+        that one gets NoRoom; the other one waits until that one, which is short, is done."""
         while not await self._start(server):
-            if beside:
+            if beside():
                 raise NoRoom(f"no room for {server.model.id} beside the model in use")
             log.info("%s waits until the other request is done", server.model.id)
             for other in self._others(server):
